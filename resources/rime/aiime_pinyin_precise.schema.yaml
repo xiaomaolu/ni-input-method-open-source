@@ -4,7 +4,7 @@
 schema:
   schema_id: aiime_pinyin_precise
   name: Ni输入法 · 精确拼音
-  version: "0.3"
+  version: "0.4"
 
 switches:
   - name: ascii_mode
@@ -42,12 +42,16 @@ speller:
     - derive/iu$/iou/
 
 translator:
-  dictionary: pinyin_simp
+  dictionary: ni_pinyin
+  user_dict: pinyin_simp
   prism: aiime_pinyin_precise
   enable_completion: true
+  enable_word_completion: true
   enable_sentence: true
   enable_user_dict: true
   enable_encoder: true
+  max_word_length: 7
+  max_sentences: 3
   strict_spelling: true
   preedit_format:
     - xform/([nl])v/$1ü/

@@ -52,6 +52,7 @@
   {"source":"关于","targets":["about"]},
   {"source":"搜索","targets":["search"]},
   {"source":"翻译","targets":["translate","translation"]},
+  {"source":"反义","targets":["opposite meaning","antonym"]},
   {"source":"候选词","targets":["candidate"]},
   {"source":"输入法","targets":["input method"]},
   {"source":"快捷键","targets":["keyboard shortcut"]},

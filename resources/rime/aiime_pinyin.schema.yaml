@@ -4,7 +4,7 @@
 schema:
   schema_id: aiime_pinyin
   name: Ni输入法
-  version: "0.3"
+  version: "0.4"
 
 switches:
   - name: ascii_mode
@@ -40,6 +40,9 @@ speller:
     - derive/un$/uen/
     - derive/ui$/uei/
     - derive/iu$/iou/
+    # 首字母简拼：xz → xian zai → 现在；zh/ch/sh 仍按完整声母处理。
+    - abbrev/^([a-z]).+$/$1/
+    - abbrev/^([zcs]h).+$/$1/
     # 保留正确拼音，同时派生常见模糊音。
     - fuzz/^([zcs])h/$1/
     - fuzz/eng$/en/
@@ -51,12 +54,16 @@ speller:
     - derive/([iu])a(o|ng?)$/a$1$2/
 
 translator:
-  dictionary: pinyin_simp
+  dictionary: ni_pinyin
+  user_dict: pinyin_simp
   prism: aiime_pinyin
   enable_completion: true
+  enable_word_completion: true
   enable_sentence: true
   enable_user_dict: true
   enable_encoder: true
+  max_word_length: 7
+  max_sentences: 3
   strict_spelling: true
   preedit_format:
     - xform/([nl])v/$1ü/

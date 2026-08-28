@@ -57,6 +57,7 @@ let package = Package(
                 .product(name: "Sparkle", package: "Sparkle"),
             ],
             linkerSettings: [
+                .linkedFramework("ApplicationServices"),
                 .linkedFramework("AppKit"),
                 .linkedFramework("Carbon"),
                 .linkedFramework("InputMethodKit"),

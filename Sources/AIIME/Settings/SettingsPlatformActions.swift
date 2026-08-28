@@ -16,6 +16,19 @@ enum SettingsPlatformActions {
         }
     }
 
+    static func openAccessibilitySettings() {
+        let candidates = [
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+            "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility",
+        ]
+        for value in candidates {
+            guard let url = URL(string: value) else { continue }
+            if NSWorkspace.shared.open(url) {
+                return
+            }
+        }
+    }
+
     static func openUserDataDirectory() {
         try? FileManager.default.createDirectory(
             at: AIIMEPreferences.userDataURL,

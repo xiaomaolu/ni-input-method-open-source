@@ -85,6 +85,7 @@ build_input_method() {
         --configuration "$BUILD_CONFIGURATION" \
         --show-bin-path)/AIIMERimeSmokeTest"
     local smoke_user_data="$BUILD_PATH/rime-smoke-user"
+    rm -rf "$smoke_user_data"
     mkdir -p "$smoke_user_data"
     DYLD_LIBRARY_PATH="$PROJECT_ROOT/Vendor/librime/lib" \
         "$smoke_binary" "$PROJECT_ROOT/resources/rime" "$smoke_user_data"
@@ -203,6 +204,12 @@ stage_bundle() {
     test -f "$APP_RESOURCES/CC-CEDICT-NOTICE.txt"
     test -f "$APP_FRAMEWORKS/Sparkle.framework/Versions/B/Sparkle"
     test -f "$APP_RESOURCES/RimeData/candidate_regression.tsv"
+    test -f "$APP_RESOURCES/RimeData/ni_pinyin.dict.yaml"
+    test -f "$APP_RESOURCES/RimeData/ni_modern.dict.yaml"
+    test -f "$APP_RESOURCES/RimeData/essay-zh-hans.txt"
+    test -f "$APP_RESOURCES/RimeData/NOTICE.modern-language-data.md"
+    test -f "$APP_RESOURCES/RimeData/LICENSE.ni-modern-CC-BY-4.0"
+    test -f "$APP_RESOURCES/RimeData/LICENSE.essay-simp-LGPL-3.0"
     test -f "$APP_RESOURCES/RimeData/aiime_pinyin_precise.schema.yaml"
     test -f "$APP_RESOURCES/RimeData/aiime_pinyin_broad.schema.yaml"
     [[ "$(plutil -extract LSHasLocalizedDisplayName raw "$plist")" \

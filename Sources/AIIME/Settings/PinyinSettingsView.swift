@@ -75,6 +75,8 @@ struct PinyinSettingsView: View {
 
             GroupBox("输入示例") {
                 VStack(alignment: .leading, spacing: 10) {
+                    exampleRow("首字母简拼", "xz → 现在 · nh → 你好")
+                    Divider()
                     exampleRow("常用容错", "zongguo → 中国 · sanghai → 上海")
                     Divider()
                     exampleRow("按键错序", "dagn → 当 · tain → 天")

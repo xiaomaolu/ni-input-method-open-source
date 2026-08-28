@@ -245,6 +245,51 @@ final class CandidateWindowController {
                 nextPageKey: "="
             )
         )
+        let longVerticalWithoutTranslation = view.update(
+            preedit: "kao lv yong shang wo de shu ru fa ma",
+            items: [
+                CandidateDisplayItem(text: "考虑用上我的输入法吗"),
+                CandidateDisplayItem(text: "考虑用上我的输入法吗", badge: .ni),
+            ],
+            highlightedIndex: 0,
+            settings: CandidatePreferencesSnapshot(
+                count: 9,
+                fontSize: 16,
+                layout: .vertical,
+                appearance: .system,
+                showPreedit: true,
+                showNumbers: true,
+                panelOpacity: 0.92,
+                previousPageKey: "-",
+                nextPageKey: "="
+            )
+        )
+        let longVerticalWithTranslation = view.update(
+            preedit: "kao lv yong shang wo de shu ru fa ma",
+            items: [
+                CandidateDisplayItem(
+                    text: "考虑用上我的输入法吗",
+                    comment: "Would you consider using my input method?"
+                ),
+                CandidateDisplayItem(
+                    text: "考虑使用我的输入法吗",
+                    comment: "Would you consider using my input method?",
+                    badge: .ni
+                ),
+            ],
+            highlightedIndex: 0,
+            settings: CandidatePreferencesSnapshot(
+                count: 9,
+                fontSize: 16,
+                layout: .vertical,
+                appearance: .system,
+                showPreedit: true,
+                showNumbers: true,
+                panelOpacity: 0.92,
+                previousPageKey: "-",
+                nextPageKey: "="
+            )
+        )
         return horizontal.width > vertical.width
             && vertical.height > horizontal.height
             && horizontal.width >= 220
@@ -256,6 +301,9 @@ final class CandidateWindowController {
             && translatedPage.width >= 220
             && translatedPage.width <= 960
             && translatedPage.height > vertical.height
+            && longVerticalWithTranslation.height
+                > longVerticalWithoutTranslation.height
+            && longVerticalWithTranslation.width <= 520
     }
 
     static var surfacePassesDiagnostics: Bool {
@@ -422,12 +470,19 @@ final class CandidateWindowController {
     }
 }
 
+private enum CandidateCommentPlacement: Equatable {
+    case none
+    case inline
+    case below
+}
+
 private final class CandidateContentView: NSView {
     private var preedit = ""
     private var items: [CandidateDisplayItem] = []
     private var actionHint: String?
     private var highlightedIndex = 0
     private var candidateFrames: [NSRect] = []
+    private var commentPlacements: [CandidateCommentPlacement] = []
     private var showNumbers = true
     var usesLiquidGlass = false
     private var settings = CandidatePreferencesSnapshot(
@@ -532,32 +587,57 @@ private final class CandidateContentView: NSView {
             ("Ag" as NSString).size(withAttributes: attributes).height,
             badgeSide
         )
-        let commentSizes = self.items.map { item in
-            measuredCommentSize(item.comment)
-        }
         let baseCandidateHeight = max(30, settings.fontSize + 14)
-        let horizontalCandidateHeights = commentSizes.map { commentSize in
-            commentSize.height > 0
-                ? max(44, ceil(primaryLineHeight + commentSize.height + 10))
-                : baseCandidateHeight
-        }
-        let measuredWidths = self.items.enumerated().map { index, item in
+        let primaryWidths = self.items.enumerated().map { index, item in
             let numberWidth = candidateNumber(index: index).map {
                 ($0 as NSString).size(withAttributes: attributes).width + 8
             } ?? 0
             let badgeWidth = item.badge == nil ? 0 : badgeSide + 6
             let titleWidth = (item.text as NSString)
                 .size(withAttributes: attributes).width
+            return numberWidth + badgeWidth + titleWidth
+        }
+        let inlineCommentSizes = self.items.map { item in
+            measuredInlineCommentSize(item.comment)
+        }
+        commentPlacements = self.items.enumerated().map { index, item in
+            guard inlineCommentSizes[index].height > 0 else { return .none }
+            if settings.layout == .horizontal {
+                return .below
+            }
+            let projectedInlineWidth = primaryWidths[index]
+                + inlineCommentSizes[index].width
+                + 28
+            return item.text.count >= 7
+                || projectedInlineWidth > verticalInlineCommentThreshold
+                ? .below
+                : .inline
+        }
+        let commentSizes = self.items.enumerated().map { index, item in
+            measuredCommentSize(
+                item.comment,
+                placement: commentPlacements[index]
+            )
+        }
+        let candidateHeights = commentPlacements.enumerated().map {
+            index, placement in
+            placement == .below
+                ? max(
+                    44,
+                    ceil(primaryLineHeight + commentSizes[index].height + 10)
+                )
+                : baseCandidateHeight
+        }
+        let measuredWidths = self.items.enumerated().map { index, item in
             let commentWidth = commentSizes[index].width
             let contentWidth: CGFloat
-            if settings.layout == .horizontal {
-                let primaryWidth = numberWidth + badgeWidth + titleWidth
-                contentWidth = max(primaryWidth, commentWidth)
-            } else {
-                contentWidth = numberWidth
-                    + badgeWidth
-                    + titleWidth
-                    + (commentWidth > 0 ? commentWidth + 10 : 0)
+            switch commentPlacements[index] {
+            case .none:
+                contentWidth = primaryWidths[index]
+            case .below:
+                contentWidth = max(primaryWidths[index], commentWidth)
+            case .inline:
+                contentWidth = primaryWidths[index] + commentWidth + 10
             }
             return max(
                 58,
@@ -576,22 +656,23 @@ private final class CandidateContentView: NSView {
                     x: x,
                     y: candidateTop,
                     width: width,
-                    height: horizontalCandidateHeights[index]
+                    height: candidateHeights[index]
                 )
             }
             candidateWidth = max(220, x - candidateGap + horizontalPadding)
             candidateBottom = candidateTop
-                + (horizontalCandidateHeights.max() ?? baseCandidateHeight)
+                + (candidateHeights.max() ?? baseCandidateHeight)
         case .vertical:
             let width = max(196, measuredWidths.max() ?? 196)
             var y = candidateTop
-            candidateFrames = self.items.indices.map { _ in
-                defer { y += baseCandidateHeight + candidateGap }
+            candidateFrames = self.items.indices.map { index in
+                let height = candidateHeights[index]
+                defer { y += height + candidateGap }
                 return NSRect(
                     x: horizontalPadding,
                     y: y,
                     width: width,
-                    height: baseCandidateHeight
+                    height: height
                 )
             }
             candidateWidth = width + horizontalPadding * 2
@@ -666,9 +747,13 @@ private final class CandidateContentView: NSView {
                 ("Ag" as NSString).size(withAttributes: attributes).height,
                 badgeSide
             )
+            let commentPlacement = commentPlacements.indices.contains(index)
+                ? commentPlacements[index]
+                : .none
             let hasHorizontalCommentRow = settings.layout == .horizontal
                 && items.contains { !($0.comment?.isEmpty ?? true) }
             let primaryCenterY = hasHorizontalCommentRow
+                || commentPlacement == .below
                 ? candidateFrame.minY + 5 + primaryLineHeight / 2
                 : candidateFrame.midY
             let number = candidateNumber(index: index)
@@ -717,17 +802,25 @@ private final class CandidateContentView: NSView {
                 let commentAttributes = commentAttributes(
                     highlighted: highlighted
                 )
-                if settings.layout == .horizontal {
+                if commentPlacement == .below {
                     let commentY = candidateFrame.minY
                         + 5
                         + primaryLineHeight
+                    let maximumWidth = settings.layout == .horizontal
+                        ? horizontalCommentMaximumWidth
+                        : verticalStackedCommentMaximumWidth
                     let commentWidth = min(
-                        horizontalCommentMaximumWidth,
-                        candidateFrame.width - 10
+                        maximumWidth,
+                        settings.layout == .horizontal
+                            ? candidateFrame.width - 10
+                            : candidateFrame.maxX - titleOrigin.x - 9
                     )
+                    let commentX = settings.layout == .horizontal
+                        ? candidateFrame.midX - commentWidth / 2
+                        : titleOrigin.x
                     commentString.draw(
                         with: NSRect(
-                            x: candidateFrame.midX - commentWidth / 2,
+                            x: commentX,
                             y: commentY,
                             width: commentWidth,
                             height: candidateFrame.maxY - commentY - 5
@@ -738,7 +831,7 @@ private final class CandidateContentView: NSView {
                         ],
                         attributes: commentAttributes
                     )
-                } else {
+                } else if commentPlacement == .inline {
                     let commentSize = commentString.size(
                         withAttributes: commentAttributes
                     )
@@ -811,15 +904,38 @@ private final class CandidateContentView: NSView {
         min(max(72, settings.fontSize * 4.2), 104)
     }
 
-    private func measuredCommentSize(_ value: String?) -> NSSize {
+    private var verticalStackedCommentMaximumWidth: CGFloat {
+        min(max(220, settings.fontSize * 18), 380)
+    }
+
+    private var verticalInlineCommentThreshold: CGFloat {
+        min(max(330, settings.fontSize * 20), 460)
+    }
+
+    private func measuredInlineCommentSize(_ value: String?) -> NSSize {
         guard let value, !value.isEmpty else { return .zero }
+        return (value as NSString).size(
+            withAttributes: commentAttributes(highlighted: false)
+        )
+    }
+
+    private func measuredCommentSize(
+        _ value: String?,
+        placement: CandidateCommentPlacement
+    ) -> NSSize {
+        guard let value, !value.isEmpty, placement != .none else {
+            return .zero
+        }
         let attributes = commentAttributes(highlighted: false)
-        guard settings.layout == .horizontal else {
+        guard placement == .below else {
             return (value as NSString).size(withAttributes: attributes)
         }
+        let maximumWidth = settings.layout == .horizontal
+            ? horizontalCommentMaximumWidth
+            : verticalStackedCommentMaximumWidth
         let bounds = (value as NSString).boundingRect(
             with: NSSize(
-                width: horizontalCommentMaximumWidth,
+                width: maximumWidth,
                 height: .greatestFiniteMagnitude
             ),
             options: [
@@ -829,7 +945,7 @@ private final class CandidateContentView: NSView {
             attributes: attributes
         )
         return NSSize(
-            width: min(ceil(bounds.width), horizontalCommentMaximumWidth),
+            width: min(ceil(bounds.width), maximumWidth),
             height: ceil(bounds.height)
         )
     }

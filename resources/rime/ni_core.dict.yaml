@@ -66,3 +66,89 @@ sort: by_weight
 不太对	bu tai dui	800000
 没问题	mei wen ti	800000
 退出登录	tui chu deng lu	800000
+
+# 现代 AI、软件与创作工作流。低频新词在这里校准，避免被旧词频压住。
+大模型	da mo xing	900000
+多模态	duo mo tai	900000
+智能体	zhi neng ti	900000
+具身智能	ju shen zhi neng	900000
+生成式人工智能	sheng cheng shi ren gong zhi neng	900000
+推理模型	tui li mo xing	880000
+开源模型	kai yuan mo xing	880000
+闭源模型	bi yuan mo xing	850000
+端侧模型	duan ce mo xing	880000
+提示词	ti shi ci	900000
+提示词工程	ti shi ci gong cheng	880000
+上下文窗口	shang xia wen chuang kou	880000
+上下文工程	shang xia wen gong cheng	880000
+检索增强生成	jian suo zeng qiang sheng cheng	880000
+向量数据库	xiang liang shu ju ku	880000
+知识库	zhi shi ku	880000
+智能编程	zhi neng bian cheng	880000
+代码助手	dai ma zhu shou	880000
+代理模式	dai li mo shi	850000
+深度研究	shen du yan jiu	850000
+工作流	gong zuo liu	850000
+流式输出	liu shi shu chu	850000
+端到端	duan dao duan	850000
+云原生	yun yuan sheng	850000
+远程办公	yuan cheng ban gong	850000
+混合办公	hun he ban gong	850000
+
+# 近年的互联网产品、内容创作与日常表达。
+小红书	xiao hong shu	900000
+抖音	dou yin	900000
+哔哩哔哩	bi li bi li	880000
+B站	bi zhan	850000
+视频号	shi pin hao	880000
+公众号	gong zhong hao	850000
+朋友圈	peng you quan	850000
+小程序	xiao cheng xu	850000
+短视频	duan shi pin	880000
+直播带货	zhi bo dai huo	880000
+内容创作	nei rong chuang zuo	850000
+自媒体	zi mei ti	850000
+数字人	shu zi ren	850000
+种草	zhong cao	850000
+拔草	ba cao	830000
+私域流量	si yu liu liang	830000
+流量密码	liu liang mi ma	830000
+即时零售	ji shi ling shou	830000
+数字经济	shu zi jing ji	830000
+低空经济	di kong jing ji	850000
+新质生产力	xin zhi sheng chan li	850000
+新能源汽车	xin neng yuan qi che	850000
+智能驾驶	zhi neng jia shi	850000
+自动驾驶	zi dong jia shi	850000
+人形机器人	ren xing ji qi ren	850000
+
+# 当前口语和网络表达，保持本地候选不再像旧时代词库。
+内卷	nei juan	900000
+躺平	tang ping	880000
+松弛感	song chi gan	900000
+情绪价值	qing xu jia zhi	900000
+显眼包	xian yan bao	880000
+搭子	da zi	880000
+饭搭子	fan da zi	850000
+旅游搭子	lv you da zi	850000
+破防	po fang	880000
+上头	shang tou	850000
+硬控	ying kong	880000
+电子榨菜	dian zi zha cai	880000
+赛博	sai bo	850000
+网感	wang gan	850000
+社恐	she kong	850000
+社牛	she niu	850000
+沉浸式	chen jin shi	850000
+吃瓜	chi gua	850000
+带节奏	dai jie zou	830000
+
+# 常用 AI/开发产品名按英文原样上屏，不影响“爱”等正常拼音首选。
+ChatGPT	chatgpt	900000
+DeepSeek	deepseek	900000
+Claude	claude	880000
+Gemini	gemini	880000
+OpenAI	openai	880000
+Codex	codex	880000
+SwiftUI	swiftui	850000
+macOS	macos	850000

@@ -161,6 +161,15 @@ guard fuzzyCandidates.first == "中国" else {
     exit(1)
 }
 
+let initialAbbreviationCandidates = candidates(for: "xz")
+guard initialAbbreviationCandidates.first == "现在" else {
+    fputs(
+        "Initial abbreviation diagnostic failed: \(initialAbbreviationCandidates)\n",
+        stderr
+    )
+    exit(1)
+}
+
 guard session.selectSchemaIdentifier("aiime_pinyin_precise") else {
     fputs("Unable to select precise pinyin schema\n", stderr)
     exit(1)
@@ -168,6 +177,11 @@ guard session.selectSchemaIdentifier("aiime_pinyin_precise") else {
 let preciseFuzzyCandidates = candidates(for: "zongguo")
 guard preciseFuzzyCandidates.first != "中国" else {
     fputs("Precise pinyin unexpectedly accepted zongguo as 中国\n", stderr)
+    exit(1)
+}
+let preciseAbbreviationCandidates = candidates(for: "xz")
+guard !preciseAbbreviationCandidates.contains("现在") else {
+    fputs("Precise pinyin unexpectedly accepted xz as 现在\n", stderr)
     exit(1)
 }
 
@@ -179,6 +193,14 @@ let broadFuzzyCandidates = candidates(for: "lengli")
 guard broadFuzzyCandidates.contains("能力") else {
     fputs(
         "Broad fuzzy pinyin diagnostic failed: \(broadFuzzyCandidates)\n",
+        stderr
+    )
+    exit(1)
+}
+let broadAbbreviationCandidates = candidates(for: "xz")
+guard broadAbbreviationCandidates.first == "现在" else {
+    fputs(
+        "Broad initial abbreviation diagnostic failed: \(broadAbbreviationCandidates)\n",
         stderr
     )
     exit(1)
@@ -286,6 +308,7 @@ print("Candidate paging: 3 items per page, selection -> \(selected.commitText!)"
 print("Incomplete phrase ranking: weishenm -> \(incompleteWhyCandidates[0])")
 print("Core phrase ranking: fudimo -> \(properNounCandidates[0])")
 print("Fuzzy pinyin: zongguo -> \(fuzzyCandidates[0])")
+print("Initial abbreviation: xz -> \(initialAbbreviationCandidates[0])")
 print("Pinyin modes: precise / balanced / broad ready")
 print("Candidate regression: \(regressionCount) cases passed")
 let matchedEmoji = emojiCandidates.first {

@@ -79,6 +79,7 @@ public enum AIClientError: LocalizedError, Equatable {
     case emptyResponse
     case emptySuggestions
     case emptyTranslations
+    case streamingFailure(String)
 
     public var errorDescription: String? {
         switch self {
@@ -102,6 +103,8 @@ public enum AIClientError: LocalizedError, Equatable {
             "模型没有返回可用的中文候选"
         case .emptyTranslations:
             "模型没有返回可用的翻译"
+        case let .streamingFailure(message):
+            message.isEmpty ? "流式响应无效" : "流式响应失败：\(message)"
         }
     }
 }
@@ -121,21 +124,28 @@ public final class OpenAICompatibleClient: @unchecked Sendable {
         self.timeout = timeout
     }
 
-    public func makeRequest(messages: [AIChatMessage]) throws -> URLRequest {
+    public func makeRequest(
+        messages: [AIChatMessage],
+        streaming: Bool = false
+    ) throws -> URLRequest {
         try configuration.validate()
         let endpointURL = try configuration.validatedEndpointURL()
         let payload = ChatCompletionRequest(
             model: configuration.model.trimmingCharacters(
                 in: .whitespacesAndNewlines
             ),
-            messages: messages
+            messages: messages,
+            stream: streaming ? true : nil
         )
 
         var request = URLRequest(url: endpointURL)
         request.httpMethod = "POST"
         request.timeoutInterval = timeout
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue(
+            streaming ? "text/event-stream" : "application/json",
+            forHTTPHeaderField: "Accept"
+        )
         let apiKey = configuration.apiKey.trimmingCharacters(
             in: .whitespacesAndNewlines
         )
@@ -159,6 +169,112 @@ public final class OpenAICompatibleClient: @unchecked Sendable {
         return try OpenAICompatibleResponseParser.content(from: data)
     }
 
+    /// Opens the endpoint's HTTP/TLS connection without sending user text or
+    /// consuming a model request. URLSession.shared can then reuse the warm
+    /// connection when translation input begins shortly afterwards.
+    public func prewarmConnection() async {
+        guard let endpointURL = try? configuration.validatedEndpointURL() else {
+            return
+        }
+        await AIEndpointPrewarmer.shared.prewarm(
+            endpointURL,
+            session: session
+        )
+    }
+
+    /// Streams OpenAI-compatible Chat Completions SSE responses. The callback
+    /// receives the complete text accumulated so far rather than an isolated
+    /// token, which keeps marked-text consumers idempotent.
+    public func stream(
+        messages: [AIChatMessage],
+        onPartialContent: @escaping @Sendable (String) async -> Void
+    ) async throws -> String {
+        let request = try makeRequest(messages: messages, streaming: true)
+        let (bytes, response) = try await session.bytes(for: request)
+        guard let httpResponse = response as? HTTPURLResponse else {
+            throw AIClientError.invalidHTTPResponse
+        }
+        guard (200...299).contains(httpResponse.statusCode) else {
+            var errorData = Data()
+            for try await byte in bytes {
+                guard errorData.count < 64 * 1_024 else { break }
+                errorData.append(byte)
+            }
+            let message = OpenAICompatibleResponseParser.errorMessage(
+                from: errorData
+            )
+            throw AIClientError.httpStatus(httpResponse.statusCode, message)
+        }
+
+        var accumulated = ""
+        var nonEventBody = Data()
+        var lastEmittedCount = 0
+        var lastEmissionTime = Date.distantPast
+        for try await line in bytes.lines {
+            try Task.checkCancellation()
+            let payload: String
+            let normalizedLine = line.trimmingCharacters(
+                in: CharacterSet(charactersIn: "\u{feff}")
+            )
+            if normalizedLine.hasPrefix("data:") {
+                payload = String(normalizedLine.dropFirst(5)).trimmingCharacters(
+                    in: .whitespaces
+                )
+                if payload == "[DONE]" { break }
+                guard !payload.isEmpty else { continue }
+            } else {
+                payload = normalizedLine.trimmingCharacters(
+                    in: .whitespacesAndNewlines
+                )
+                guard !payload.isEmpty else { continue }
+                guard
+                    !payload.hasPrefix(":"),
+                    !payload.hasPrefix("event:"),
+                    !payload.hasPrefix("id:"),
+                    !payload.hasPrefix("retry:")
+                else {
+                    continue
+                }
+                nonEventBody.append(contentsOf: payload.utf8)
+            }
+
+            guard let data = payload.data(using: .utf8) else { continue }
+            if let delta = try OpenAICompatibleStreamParser.contentDelta(
+                from: data
+            ), !delta.isEmpty {
+                accumulated.append(delta)
+                let now = Date()
+                let elapsed = now.timeIntervalSince(lastEmissionTime)
+                let pendingCount = accumulated.count - lastEmittedCount
+                let atSemanticBoundary = delta.last?.isWhitespace == true
+                    || delta.last?.isPunctuation == true
+                let shouldEmit = lastEmittedCount == 0
+                    || pendingCount >= 12
+                    || elapsed >= 0.024
+                    || (atSemanticBoundary && elapsed >= 0.012)
+                if shouldEmit {
+                    await onPartialContent(accumulated)
+                    lastEmittedCount = accumulated.count
+                    lastEmissionTime = now
+                }
+            }
+        }
+
+        if accumulated.isEmpty, !nonEventBody.isEmpty {
+            accumulated = try OpenAICompatibleResponseParser.content(
+                from: nonEventBody
+            )
+        }
+        let result = accumulated.trimmingCharacters(
+            in: .whitespacesAndNewlines
+        )
+        guard !result.isEmpty else { throw AIClientError.emptyResponse }
+        if lastEmittedCount != accumulated.count {
+            await onPartialContent(accumulated)
+        }
+        return result
+    }
+
     public func testConnection() async throws -> String {
         try await complete(messages: [
             AIChatMessage(
@@ -167,6 +283,45 @@ public final class OpenAICompatibleClient: @unchecked Sendable {
             ),
             AIChatMessage(role: "user", content: "Reply with exactly OK."),
         ])
+    }
+}
+
+private actor AIEndpointPrewarmer {
+    static let shared = AIEndpointPrewarmer()
+
+    private var warmedOrigins = Set<String>()
+    private var warmingOrigins = Set<String>()
+
+    func prewarm(_ endpointURL: URL, session: URLSession) async {
+        guard var components = URLComponents(
+            url: endpointURL,
+            resolvingAgainstBaseURL: false
+        ) else {
+            return
+        }
+        components.path = "/"
+        components.query = nil
+        components.fragment = nil
+        guard let originURL = components.url else { return }
+        let origin = originURL.absoluteString
+        guard
+            !warmedOrigins.contains(origin),
+            warmingOrigins.insert(origin).inserted
+        else {
+            return
+        }
+        defer { warmingOrigins.remove(origin) }
+
+        var request = URLRequest(url: originURL)
+        request.httpMethod = "HEAD"
+        request.timeoutInterval = 3
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        do {
+            _ = try await session.data(for: request)
+            warmedOrigins.insert(origin)
+        } catch {
+            return
+        }
     }
 }
 
@@ -216,7 +371,7 @@ public enum OpenAICompatibleResponseParser {
         return ""
     }
 
-    private static func messageContent(_ value: Any?) -> String? {
+    static func messageContent(_ value: Any?) -> String? {
         if let value = value as? String {
             return value
         }
@@ -243,6 +398,39 @@ public enum OpenAICompatibleResponseParser {
             .replacingOccurrences(of: "\n", with: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return String(singleLine.prefix(240))
+    }
+}
+
+public enum OpenAICompatibleStreamParser {
+    public static func contentDelta(from data: Data) throws -> String? {
+        guard
+            let root = try JSONSerialization.jsonObject(with: data)
+                as? [String: Any]
+        else {
+            throw AIClientError.invalidResponse
+        }
+        let message = OpenAICompatibleResponseParser.errorMessage(from: data)
+        if !message.isEmpty {
+            throw AIClientError.streamingFailure(message)
+        }
+        guard
+            let choices = root["choices"] as? [[String: Any]],
+            let choice = choices.first
+        else {
+            return nil
+        }
+
+        if let delta = choice["delta"] as? [String: Any] {
+            return OpenAICompatibleResponseParser.messageContent(
+                delta["content"]
+            )
+        }
+        if let message = choice["message"] as? [String: Any] {
+            return OpenAICompatibleResponseParser.messageContent(
+                message["content"]
+            )
+        }
+        return choice["text"] as? String
     }
 }
 
@@ -359,6 +547,79 @@ public enum AITranslationGenerator {
             throw AIClientError.emptyTranslations
         }
         return result
+    }
+}
+
+/// A single-result translation prompt intended for incremental display. JSON
+/// is deliberately avoided so incomplete structural characters never leak
+/// into an input client's marked text while an SSE response is arriving.
+public enum AIStreamingTranslationGenerator {
+    public static func messages(text: String) -> [AIChatMessage] {
+        [
+            AIChatMessage(
+                role: "system",
+                content: """
+                你是实时输入法的中英互译器。自动识别输入语言：中文翻译为自然、简洁的英文，英文翻译为自然的简体中文。\
+                只返回一个最合适的译文；不要给备选、解释、前缀、引号、JSON 或 Markdown。\
+                保留必要的标点、数字、专有名词和原意，不要续写输入中没有的内容。
+                """
+            ),
+            AIChatMessage(
+                role: "user",
+                content: String(text.prefix(240))
+            ),
+        ]
+    }
+
+    /// Normalizes an incomplete or complete response for marked-text display.
+    /// Returning nil lets callers keep their existing local fallback until
+    /// the stream has produced meaningful text.
+    public static func displayText(from response: String) -> String? {
+        var value = response.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty else { return nil }
+
+        if value.first == "{" || value.first == "[" {
+            let hasCompleteContainer = (value.first == "{" && value.last == "}")
+                || (value.first == "[" && value.last == "]")
+            guard hasCompleteContainer else { return nil }
+            if let parsed = try? AITranslationGenerator.translations(
+                from: value,
+                limit: 1
+            ).first {
+                return parsed
+            }
+            return nil
+        }
+
+        value = value
+            .replacingOccurrences(of: "```text", with: "")
+            .replacingOccurrences(of: "```", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        value = value.replacingOccurrences(
+            of: #"^(?:翻译|译文|translation)\s*[:：]\s*"#,
+            with: "",
+            options: [.regularExpression, .caseInsensitive]
+        )
+        value = value.trimmingCharacters(
+            in: CharacterSet(charactersIn: "\"'“”‘’")
+                .union(.whitespacesAndNewlines)
+        )
+        guard !value.isEmpty else { return nil }
+        return String(value.prefix(240))
+    }
+
+    public static func translation(
+        from response: String,
+        source: String
+    ) throws -> String {
+        guard
+            let value = displayText(from: response),
+            TranslationTextNormalizer.key(value)
+                != TranslationTextNormalizer.key(source)
+        else {
+            throw AIClientError.emptyTranslations
+        }
+        return value
     }
 }
 
@@ -693,4 +954,5 @@ private enum AIStringListParser {
 private struct ChatCompletionRequest: Encodable {
     let model: String
     let messages: [AIChatMessage]
+    let stream: Bool?
 }

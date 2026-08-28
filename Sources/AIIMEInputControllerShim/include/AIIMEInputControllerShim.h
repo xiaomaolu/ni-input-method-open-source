@@ -13,4 +13,12 @@ FOUNDATION_EXPORT BOOL AIIMEVerifyInputSessionBridge(
     NSString *_Nullable *_Nullable errorMessage
 );
 
+/// Routes a standard NSTextInputClient command through InputMethodKit's
+/// remote client proxy. This narrow bridge is needed because IMKTextInput's
+/// Swift interface omits NSTextInputClient.doCommand(by:).
+FOUNDATION_EXPORT BOOL AIIMEPerformTextInputCommand(
+    id textInputClient,
+    SEL command
+);
+
 NS_ASSUME_NONNULL_END

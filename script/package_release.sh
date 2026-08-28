@@ -7,6 +7,7 @@ PACKAGE_IDENTIFIER="com.bluuemp.inputmethod.aiime.pkg"
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VERSION="$(plutil -extract CFBundleShortVersionString raw \
     "$PROJECT_ROOT/resources/AIIME-Info.plist")"
+ARTIFACT_SUFFIX="${AIIME_ARTIFACT_SUFFIX:-}"
 RELEASE_ROOT="$PROJECT_ROOT/dist/release"
 WORK_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/aiime-release.XXXXXX")"
 STAGE_ROOT="$WORK_ROOT/stage"
@@ -14,8 +15,8 @@ PAYLOAD_ROOT="$WORK_ROOT/payload"
 DMG_SOURCE="$WORK_ROOT/dmg"
 COMPONENT_PACKAGE_PATH="$WORK_ROOT/$APP_NAME-component.pkg"
 PACKAGE_PATH="$RELEASE_ROOT/安装 $DISPLAY_NAME.pkg"
-UPDATE_PACKAGE_PATH="$PROJECT_ROOT/dist/NiInputMethod-$VERSION.pkg"
-DMG_PATH="$PROJECT_ROOT/dist/$DISPLAY_NAME-$VERSION.dmg"
+UPDATE_PACKAGE_PATH="$PROJECT_ROOT/dist/NiInputMethod-$VERSION$ARTIFACT_SUFFIX.pkg"
+DMG_PATH="$PROJECT_ROOT/dist/$DISPLAY_NAME-$VERSION$ARTIFACT_SUFFIX.dmg"
 PACKAGE_EXPANSION="$WORK_ROOT/package-inspection"
 PRODUCT_EXPANSION="$WORK_ROOT/product-inspection"
 DISTRIBUTION_PATH="$WORK_ROOT/Distribution.xml"
@@ -112,6 +113,12 @@ test -f "$EXPECTED_PAYLOAD/Contents/Resources/AIIMEInputLogo.pdf"
 test -f "$EXPECTED_PAYLOAD/Contents/Resources/LocalTranslationGlossary.tsv"
 test -f "$EXPECTED_PAYLOAD/Contents/Resources/CC-CEDICT-NOTICE.txt"
 test -f "$EXPECTED_PAYLOAD/Contents/Resources/RimeData/candidate_regression.tsv"
+test -f "$EXPECTED_PAYLOAD/Contents/Resources/RimeData/ni_pinyin.dict.yaml"
+test -f "$EXPECTED_PAYLOAD/Contents/Resources/RimeData/ni_modern.dict.yaml"
+test -f "$EXPECTED_PAYLOAD/Contents/Resources/RimeData/essay-zh-hans.txt"
+test -f "$EXPECTED_PAYLOAD/Contents/Resources/RimeData/NOTICE.modern-language-data.md"
+test -f "$EXPECTED_PAYLOAD/Contents/Resources/RimeData/LICENSE.ni-modern-CC-BY-4.0"
+test -f "$EXPECTED_PAYLOAD/Contents/Resources/RimeData/LICENSE.essay-simp-LGPL-3.0"
 test -f "$EXPECTED_PAYLOAD/Contents/Resources/RimeData/aiime_pinyin_precise.schema.yaml"
 test -f "$EXPECTED_PAYLOAD/Contents/Resources/RimeData/aiime_pinyin_broad.schema.yaml"
 test -f "$EXPECTED_PAYLOAD/Contents/Resources/en.lproj/InfoPlist.strings"
@@ -198,7 +205,7 @@ cp "$PROJECT_ROOT/resources/DMG-README.txt" \
 
 rm -f "$DMG_PATH"
 hdiutil create \
-    -volname "$DISPLAY_NAME $VERSION" \
+    -volname "$DISPLAY_NAME $VERSION$ARTIFACT_SUFFIX" \
     -srcfolder "$DMG_SOURCE" \
     -format UDZO \
     -ov \

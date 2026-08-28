@@ -60,8 +60,56 @@ import Testing
         JSONSerialization.jsonObject(with: body) as? [String: Any]
     )
     #expect(object["model"] as? String == "test-model")
+    #expect(object["stream"] == nil)
     let messages = try #require(object["messages"] as? [[String: String]])
     #expect(messages.first?["content"] == "hello")
+}
+
+@Test func streamingRequestUsesSSEAndStreamFlag() throws {
+    let client = OpenAICompatibleClient(
+        configuration: AIServiceConfiguration(
+            endpoint: "https://example.com/v1",
+            model: "fast-model",
+            apiKey: "test-key"
+        )
+    )
+
+    let request = try client.makeRequest(
+        messages: [AIChatMessage(role: "user", content: "hello")],
+        streaming: true
+    )
+    #expect(
+        request.value(forHTTPHeaderField: "Accept") == "text/event-stream"
+    )
+    let body = try #require(request.httpBody)
+    let object = try #require(
+        JSONSerialization.jsonObject(with: body) as? [String: Any]
+    )
+    #expect(object["stream"] as? Bool == true)
+}
+
+@Test func streamingDeltaAndCompatibleFinalMessageAreParsed() throws {
+    let delta = Data(
+        #"{"choices":[{"delta":{"content":"你"}}]}"#.utf8
+    )
+    #expect(try OpenAICompatibleStreamParser.contentDelta(from: delta) == "你")
+
+    let finalMessage = Data(
+        #"{"choices":[{"message":{"content":"你好"}}]}"#.utf8
+    )
+    #expect(
+        try OpenAICompatibleStreamParser.contentDelta(from: finalMessage)
+            == "你好"
+    )
+}
+
+@Test func streamingErrorPayloadIsRejected() {
+    let data = Data(#"{"error":{"message":"stream unsupported"}}"#.utf8)
+    #expect(
+        throws: AIClientError.streamingFailure("stream unsupported")
+    ) {
+        try OpenAICompatibleStreamParser.contentDelta(from: data)
+    }
 }
 
 @Test func chatCompletionStringContentIsParsed() throws {
@@ -181,6 +229,39 @@ import Testing
         limit: 1
     )
     #expect(result == ["Hello"])
+}
+
+@Test func streamingTranslationUsesPlainTextAndNormalizesProviderNoise() throws {
+    let messages = AIStreamingTranslationGenerator.messages(text: "你好")
+    #expect(messages.first?.content.contains("不要给备选") == true)
+    #expect(messages.first?.content.contains("JSON") == true)
+    #expect(messages.last?.content == "你好")
+    #expect(
+        AIStreamingTranslationGenerator.displayText(
+            from: "```text\n译文：Hello\n```"
+        ) == "Hello"
+    )
+    #expect(
+        AIStreamingTranslationGenerator.displayText(
+            from: #"{"translations":["Hello"]}"#
+        ) == "Hello"
+    )
+    #expect(
+        try AIStreamingTranslationGenerator.translation(
+            from: "Hello",
+            source: "你好"
+        ) == "Hello"
+    )
+}
+
+@Test func incompleteStructuredStreamingTranslationStaysHidden() {
+    #expect(AIStreamingTranslationGenerator.displayText(from: "{") == nil)
+    #expect(throws: AIClientError.emptyTranslations) {
+        try AIStreamingTranslationGenerator.translation(
+            from: "same",
+            source: "same"
+        )
+    }
 }
 
 @Test func translationLineFallbackRemovesListMarker() throws {

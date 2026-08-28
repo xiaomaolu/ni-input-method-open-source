@@ -55,9 +55,12 @@ class RimeRuntime {
     traits.user_data_dir = user_data_path_.c_str();
     traits.distribution_name = "Ni输入法";
     traits.distribution_code_name = "aiime";
-    traits.distribution_version = "0.3.13";
+    traits.distribution_version = "0.3.14";
     traits.app_name = "rime.aiime";
-    traits.min_log_level = 1;
+    // Preset-vocabulary expansion skips entries whose rare characters are not
+    // present in the compact base dictionary. They are harmless but can emit
+    // thousands of warnings on first deployment, so retain real errors only.
+    traits.min_log_level = 2;
     traits.log_dir = "";
 
     api_->setup(&traits);

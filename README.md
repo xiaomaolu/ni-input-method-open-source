@@ -1,7 +1,7 @@
 # Ni输入法
 
-Ni输入法 is a lightweight, native macOS input method. Version 0.3.13 integrates
-librime with a compact Simplified Chinese pinyin dictionary, selectable fuzzy
+Ni输入法 is a lightweight, native macOS input method. Version 0.3.14 integrates
+librime with a layered Simplified Chinese pinyin dictionary, selectable fuzzy
 pinyin, local user-frequency learning, Chinese punctuation, full-width symbols,
 and pinyin-matched Emoji. It
 displays a native candidate window near the insertion point and adds opt-in AI
@@ -55,7 +55,7 @@ Create the local release image with:
 ./script/package_release.sh
 ```
 
-This produces `dist/Ni输入法-0.3.13.dmg`, containing a package that installs Ni输入法
+This produces `dist/Ni输入法-0.3.14.dmg`, containing a package that installs Ni输入法
 in `/Library/Input Methods`. The app and DMG use Developer ID Application, and
 the installer package uses Developer ID Installer. Neither a clean installation
 nor an update requests logout, restart, or shutdown; both rely on the
@@ -145,10 +145,23 @@ as surnames, variant forms, and regional pronunciations is deprioritized, while
 long annotations are shortened only for display without changing the cached
 translation.
 
-The remaining local-quality phases are specified in
-[`docs/LOCAL_LEXICON_MEMORY_ROADMAP.md`](docs/LOCAL_LEXICON_MEMORY_ROADMAP.md):
-modernized layered dictionaries, corpus-derived weights, richer context-aware
-memory scoring, and user-visible import/export/forget controls.
+The local-quality phases are tracked in
+[`docs/LOCAL_LEXICON_MEMORY_ROADMAP.md`](docs/LOCAL_LEXICON_MEMORY_ROADMAP.md).
+The first modernization pass is now implemented: Ni combines the stable compact
+base table with a 92,007-entry, high-confidence modern layer derived from a
+pinned 2026 Wanxiang snapshot, plus Rime's Simplified Chinese statistical
+vocabulary. The modern layer is generated deterministically, includes full
+attribution, and can be refreshed with:
+
+```sh
+python3 script/update_modern_dictionary.py
+python3 script/update_essay_vocabulary.py
+```
+
+All of this data is used locally; updating the candidate corpus does not add a
+network request to typing. Rime still stores learned selections in the existing
+`pinyin_simp.userdb`, so upgrading the bundled dictionary does not discard the
+user's established ranking.
 
 The bundled Rime table also removes obsolete one-letter `m` dialect entries.
 Without that correction, an incomplete `weishenm` could be composed as the
@@ -163,11 +176,12 @@ conservative fuzzy initials/finals plus several adjacent-key mistakes, and
 The selected scheme takes effect on the next composition without reinstalling
 or restarting the input method.
 
-Every build now runs a clean-engine, 100-case candidate regression corpus. It
+Every build now runs a clean-engine, 127-case candidate regression corpus. It
 checks daily expressions, Ni product vocabulary, technical terms, proper nouns,
-and common fuzzy spellings against explicit top-1/top-3 expectations. The smoke
-suite also switches among all three schemas to ensure their fuzzy boundaries do
-not silently collapse into one shared Rime prism.
+current internet language, natural full sentences, English product names, and
+common fuzzy spellings against explicit top-1/top-3 expectations. The smoke suite
+also switches among all three schemas to ensure their fuzzy boundaries do not
+silently collapse into one shared Rime prism.
 
 English-looking text inside a pinyin composition is recognized locally: spaces
 and pinyin separators are normalized (`ni'ce` and `ni ce` become `nice`), then
@@ -175,6 +189,15 @@ the bundled bilingual dictionary and the macOS spell checker validate it. The
 English word appears in the second candidate position with a Chinese meaning
 when available, and selecting it commits only the English word. This
 recognition never uses the network.
+
+One-shot translation keeps the committed source unchanged while the result is
+streamed in the candidate panel, then performs one final replacement. Native
+editors use the standard text responder path without extra permission. WeChat,
+Codex, and browser content-editable fields can opt into a narrow Accessibility
+compatibility permission from Settings > Shortcuts. The compatibility layer
+first tries the focused Accessibility text range, then standard Shift+Left
+selection, and only performs the final one-shot InputMethodKit insertion after
+the selected source has been verified.
 
 Rime records selected local candidates in its user database. Press Shift+Space
 to toggle half/full-width symbols; pinyin such as `xiaolian`, `zan`, `duigou`,

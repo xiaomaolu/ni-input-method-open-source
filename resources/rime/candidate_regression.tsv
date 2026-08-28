@@ -17,6 +17,11 @@ haode	好的	1
 mingbai	明白	1
 jixu	继续	1
 xianzai	现在	1
+xz	现在	1
+nh	你好	1
+xhs	小红书	1
+rgzn	人工智能	1
+tsc	提示词	1
 jintian	今天	1
 mingtian	明天	1
 gongzuo	工作	1
@@ -110,3 +115,32 @@ dagn	当	3
 hoa	好	3
 tain	天	3
 yingweida	因为大	1
+
+# 现代词汇与自然整句（现代词库层 + 简体统计词汇表）
+tishici	提示词	1
+duomotai	多模态	1
+zhinengti	智能体	1
+jushenzhineng	具身智能	1
+songchigan	松弛感	1
+qingxujiazhi	情绪价值	1
+xianyanbao	显眼包	1
+dianzizhacai	电子榨菜	1
+xiaohongshu	小红书	1
+douyin	抖音	1
+dikongjingji	低空经济	1
+xinzhishengchanli	新质生产力	1
+boke	播客	2
+duanju	短剧	1
+gongxiangdanche	共享单车	1
+jiqixuexi	机器学习	1
+qukuailian	区块链	1
+shenduxuexi	深度学习	1
+waimaipingtai	外卖平台	1
+wangyueche	网约车	1
+wulianwang	物联网	1
+yuanyuzhou	元宇宙	1
+yunjisuan	云计算	1
+zhibojian	直播间	1
+chatgpt	ChatGPT	1
+deepseek	DeepSeek	1
+wojintianxiangyaoqushangban	我今天想要去上班	1

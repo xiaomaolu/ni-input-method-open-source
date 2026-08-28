@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 struct ShortcutSettingsView: View {
@@ -7,6 +8,14 @@ struct ShortcutSettingsView: View {
     private var nextPageKey = PagingShortcut.equal.rawValue
     @AppStorage(AIIMEPreferences.Key.quickSendEnabled)
     private var quickSendEnabled = false
+    @AppStorage(AIIMEPreferences.Key.inlineTranslationShortcut)
+    private var inlineTranslationShortcut =
+        InlineTranslationShortcut.tripleSpace.rawValue
+    @AppStorage(AIIMEPreferences.Key.translationInteractionMode)
+    private var translationInteractionMode =
+        TranslationInteractionMode.inlineReplacement.rawValue
+    @State private var accessibilityGranted =
+        InlineTranslationAccessibilityBridge.isTrusted
 
     var body: some View {
         SettingsPage(
@@ -24,6 +33,10 @@ struct ShortcutSettingsView: View {
                         ForEach(PagingShortcut.nextOptions) { item in
                             Text(item.title).tag(item.rawValue)
                         }
+                    }
+                    LabeledContent("始终可用的翻页键") {
+                        Text("[  上一页    ]  下一页")
+                            .foregroundStyle(.secondary)
                     }
                     LabeledContent("选择候选") {
                         Text("数字键 1–9")
@@ -65,6 +78,84 @@ struct ShortcutSettingsView: View {
                             .foregroundStyle(.secondary)
                     }
                     Text("自动 AI 候选和普通双语释义都会跟随打字出现，不需要快捷键；Tab 只用于手动刷新，⇧ Tab 临时展开更多翻译选项。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                Section("翻译交互") {
+                    Picker(
+                        "交互方式",
+                        selection: $translationInteractionMode
+                    ) {
+                        ForEach(TranslationInteractionMode.allCases) { mode in
+                            Text(mode.title).tag(mode.rawValue)
+                        }
+                    }
+                    Picker("触发方式", selection: $inlineTranslationShortcut) {
+                        ForEach(InlineTranslationShortcut.allCases) { shortcut in
+                            Text(shortcut.title).tag(shortcut.rawValue)
+                        }
+                    }
+                    if selectedTranslationInteraction
+                        == .inlineReplacement
+                    {
+                        LabeledContent("默认范围") {
+                            Text("选中文字 / 光标前最近一句")
+                                .foregroundStyle(.secondary)
+                        }
+                        LabeledContent("输出方式") {
+                            Text("浮窗流式预览，完成后一次替换")
+                                .foregroundStyle(.secondary)
+                        }
+                        LabeledContent("微信/网页编辑器兼容") {
+                            if accessibilityGranted {
+                                Label("已开启", systemImage: "checkmark.circle.fill")
+                                    .foregroundStyle(.green)
+                            } else {
+                                Button("开启兼容权限…") {
+                                    InlineTranslationAccessibilityBridge
+                                        .requestAccess()
+                                    SettingsPlatformActions
+                                        .openAccessibilitySettings()
+                                }
+                            }
+                        }
+                        LabeledContent("翻译中保留原文") {
+                            Text("Esc")
+                                .foregroundStyle(.secondary)
+                        }
+                        Text("微信、Codex、浏览器等编辑器需要此辅助功能权限，才能在你未选中文字时安全选中并替换原句；原生编辑器通常无需权限。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        LabeledContent("开始 / 结束") {
+                            Text("再次按所选快捷键")
+                                .foregroundStyle(.secondary)
+                        }
+                        LabeledContent("提交译文 / 原文") {
+                            Text("Return / ⇧ Return")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Text(inlineTranslationShortcutDescription)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                Section("持续翻译输入") {
+                    LabeledContent("快捷开关") {
+                        Text("菜单栏 Ni 图标")
+                            .foregroundStyle(.secondary)
+                    }
+                    LabeledContent("提交译文 / 原文") {
+                        Text("Return / ⇧ Return")
+                            .foregroundStyle(.secondary)
+                    }
+                    LabeledContent("取消当前内容") {
+                        Text("Esc")
+                            .foregroundStyle(.secondary)
+                    }
+                    Text("菜单栏开关始终可用；即使选择“完成后原位替换”，在当前 App 不允许读取文字时也会自动回退到持续翻译输入。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -117,5 +208,32 @@ struct ShortcutSettingsView: View {
             }
             .formStyle(.grouped)
         }
+        .onReceive(
+            NotificationCenter.default.publisher(
+                for: NSApplication.didBecomeActiveNotification
+            )
+        ) { _ in
+            accessibilityGranted =
+                InlineTranslationAccessibilityBridge.isTrusted
+        }
+    }
+
+    private var inlineTranslationShortcutDescription: String {
+        let shortcut = InlineTranslationShortcut(
+            rawValue: inlineTranslationShortcut
+        ) ?? .tripleSpace
+        let mode = selectedTranslationInteraction
+        let rangeDescription = mode == .inlineReplacement
+            ? "选中文字时只替换选区；没有选区时替换光标前最近一句。"
+            : "开启后只处理新输入的内容，不改动输入框里已有的文字。"
+        return mode.summary + shortcut.helpText + rangeDescription
+            + (shortcut.repeatedSpaceCount == nil
+                ? ""
+                : "未完成快捷键时，普通空格会原样输入。")
+    }
+
+    private var selectedTranslationInteraction: TranslationInteractionMode {
+        TranslationInteractionMode(rawValue: translationInteractionMode)
+            ?? .inlineReplacement
     }
 }

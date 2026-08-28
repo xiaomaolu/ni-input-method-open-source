@@ -25,6 +25,8 @@ struct AISettingsView: View {
     private var endpoint = "https://api.openai.com/v1"
     @AppStorage(AIIMEPreferences.Key.aiModel)
     private var model = ""
+    @AppStorage(AIIMEPreferences.Key.aiTranslationModel)
+    private var translationModel = ""
     @AppStorage(AIIMEPreferences.Key.aiContextScope)
     private var contextScope = AIContextScope.composition.rawValue
     @AppStorage(AIIMEPreferences.Key.aiConfirmBeforeSending)
@@ -84,7 +86,7 @@ struct AISettingsView: View {
                         .foregroundStyle(.secondary)
                 }
 
-                Section("候选翻译") {
+                Section("候选翻译与翻译输入") {
                     Toggle(isOn: $translationEnabled) {
                         VStack(alignment: .leading, spacing: 3) {
                             Text("显示中英双语释义")
@@ -94,16 +96,25 @@ struct AISettingsView: View {
                         }
                     }
                     Toggle("用 macOS 离线翻译补缺", isOn: $systemTranslationEnabled)
-                        .disabled(!translationEnabled)
-                    Toggle("AI 翻译补缺", isOn: $automaticTranslationNetworkEnabled)
-                        .disabled(
-                            !translationEnabled
-                                || !aiAllowed
-                        )
-                    Text("顺序：用户记忆 → 本地词典 → 本机缓存 → macOS 离线翻译 → AI 翻译。已有结果立即出现，其余项逐渐补上。")
+                    if #available(macOS 26.0, *) {
+                        OfflineTranslationLanguagePackView()
+                            .disabled(!systemTranslationEnabled)
+                    }
+                    Toggle(
+                        "AI 翻译补缺（流式）",
+                        isOn: $automaticTranslationNetworkEnabled
+                    )
+                        .disabled(!aiAllowed)
+                    Text("候选释义和翻译输入模式共用同一顺序：用户记忆 → 本地词典 → 本机缓存 → macOS 离线翻译 → AI 翻译。已有结果立即出现，其余项逐渐补上。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    Text("AI 补缺会把当前页缺失项合并为一次请求；结果存入本机缓存，失败项在冷却期内不会反复请求。")
+                    Text("关闭“显示中英双语释义”只会隐藏普通候选下方的翻译，不会关闭独立的翻译输入模式。")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                    Text("候选页的 AI 补缺会合并为一次请求；翻译输入只发送当前待翻译内容。结果存入本机缓存，失败项不会立即反复请求。")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                    Text("翻译输入会优先使用 OpenAI 兼容 SSE 流式输出；接口不支持时自动回退为完整响应。macOS 离线译文会用短分段平滑显示。")
                         .font(.caption)
                         .foregroundStyle(.tertiary)
                 }
@@ -118,6 +129,15 @@ struct AISettingsView: View {
                         .textFieldStyle(.roundedBorder)
                     TextField("模型名称", text: $model, prompt: Text("例如 gpt-5-mini"))
                         .textFieldStyle(.roundedBorder)
+                    TextField(
+                        "翻译模型（可选）",
+                        text: $translationModel,
+                        prompt: Text("留空则沿用模型名称")
+                    )
+                    .textFieldStyle(.roundedBorder)
+                    Text("翻译输入可以单独选择首 token 更快的轻量模型，不影响 AI 候选所用模型。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                     Text("输入法场景建议选择低延迟、非深度思考模型；接口或模型越慢，Ni 只会保留本地候选而不阻塞输入。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -192,6 +212,7 @@ struct AISettingsView: View {
         }
         .onChange(of: endpoint) { _, _ in resetConnectionResult() }
         .onChange(of: model) { _, _ in resetConnectionResult() }
+        .onChange(of: translationModel) { _, _ in resetConnectionResult() }
         .onChange(of: apiKey) { _, _ in resetConnectionResult() }
     }
 

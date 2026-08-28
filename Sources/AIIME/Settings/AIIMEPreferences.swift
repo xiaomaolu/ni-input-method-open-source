@@ -48,6 +48,68 @@ enum PagingShortcut: String, CaseIterable, Identifiable {
     static let nextOptions: [PagingShortcut] = [.equal, .rightBracket]
 }
 
+enum InlineTranslationShortcut: String, CaseIterable, Identifiable {
+    case tripleSpace
+    case doubleSpace
+    case controlOptionT
+    case disabled
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .tripleSpace: "快速按三次空格"
+        case .doubleSpace: "快速按两次空格"
+        case .controlOptionT: "Control + Option + T"
+        case .disabled: "关闭快捷键"
+        }
+    }
+
+    var repeatedSpaceCount: Int? {
+        switch self {
+        case .tripleSpace: 3
+        case .doubleSpace: 2
+        case .controlOptionT, .disabled: nil
+        }
+    }
+
+    var helpText: String {
+        switch self {
+        case .tripleSpace:
+            "快速按三次空格触发所选翻译交互。"
+        case .doubleSpace:
+            "快速按两次空格触发所选翻译交互。"
+        case .controlOptionT:
+            "按 Control + Option + T 触发所选翻译交互。"
+        case .disabled:
+            "原位翻译快捷键已关闭；持续翻译输入仍可从菜单栏开启。"
+        }
+    }
+}
+
+enum TranslationInteractionMode: String, CaseIterable, Identifiable {
+    case inlineReplacement
+    case continuousInput
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .inlineReplacement: "完成后原位替换"
+        case .continuousInput: "边输入边自动翻译"
+        }
+    }
+
+    var summary: String {
+        switch self {
+        case .inlineReplacement:
+            "先输入完整内容，再触发快捷键；浮窗会流式显示结果，完成后一次替换原句。"
+        case .continuousInput:
+            "触发快捷键进入持续模式，之后输入的内容会边输入边翻译；再次触发即可退出。"
+        }
+    }
+}
+
 enum PinyinFuzzyMode: String, CaseIterable, Identifiable {
     case precise
     case balanced
@@ -68,9 +130,9 @@ enum PinyinFuzzyMode: String, CaseIterable, Identifiable {
         case .precise:
             "只接受标准拼音，候选最干净。"
         case .balanced:
-            "兼容 z/zh、c/ch、s/sh、en/eng、in/ing 和常见错序。"
+            "支持 xz → 现在等首字母简拼，并兼容常见模糊音与错序。"
         case .broad:
-            "额外兼容 n/l、f/h、an/ang 等易混读音，候选会更多。"
+            "支持首字母简拼；额外兼容 n/l、f/h、an/ang 等易混读音。"
         }
     }
 
@@ -187,8 +249,16 @@ struct AIPreferencesSnapshot {
     let provider: AIProvider
     let endpoint: String
     let model: String
+    let translationModel: String
     let contextScope: AIContextScope
     let confirmBeforeSending: Bool
+
+    var resolvedTranslationModel: String {
+        let value = translationModel.trimmingCharacters(
+            in: .whitespacesAndNewlines
+        )
+        return value.isEmpty ? model : value
+    }
 }
 
 struct PinyinPreferencesSnapshot {
@@ -216,11 +286,18 @@ enum AIIMEPreferences {
         static let previousPageKey = "shortcut.previousPage"
         static let nextPageKey = "shortcut.nextPage"
         static let quickSendEnabled = "shortcut.quickSendEnabled"
+        static let translationInputTripleSpaceEnabled =
+            "shortcut.translationInputTripleSpaceEnabled"
+        static let inlineTranslationShortcut =
+            "shortcut.inlineTranslationShortcut"
+        static let translationInteractionMode =
+            "shortcut.translationInteractionMode"
         static let pinyinFuzzyMode = "pinyin.fuzzyMode"
         static let aiAllowed = "ai.allowed"
         static let aiProvider = "ai.provider"
         static let aiEndpoint = "ai.endpoint"
         static let aiModel = "ai.model"
+        static let aiTranslationModel = "ai.translationModel"
         static let aiContextScope = "ai.contextScope"
         static let aiConfirmBeforeSending = "ai.confirmBeforeSending"
         // Keep the original storage key so 0.3.6 preferences migrate in place.
@@ -252,6 +329,12 @@ enum AIIMEPreferences {
 
     static func registerDefaults() {
         let defaults = UserDefaults.standard
+        let needsInlineShortcutMigration = defaults.object(
+            forKey: Key.inlineTranslationShortcut
+        ) == nil
+        let legacyTripleSpaceEnabled = defaults.object(
+            forKey: Key.translationInputTripleSpaceEnabled
+        ) as? Bool
         defaults.register(defaults: [
             Key.candidateCount: 5,
             Key.candidateFontSize: 16.0,
@@ -271,11 +354,17 @@ enum AIIMEPreferences {
             Key.previousPageKey: PagingShortcut.minus.rawValue,
             Key.nextPageKey: PagingShortcut.equal.rawValue,
             Key.quickSendEnabled: false,
+            Key.translationInputTripleSpaceEnabled: true,
+            Key.inlineTranslationShortcut:
+                InlineTranslationShortcut.tripleSpace.rawValue,
+            Key.translationInteractionMode:
+                TranslationInteractionMode.inlineReplacement.rawValue,
             Key.pinyinFuzzyMode: PinyinFuzzyMode.balanced.rawValue,
             Key.aiAllowed: false,
             Key.aiProvider: AIProvider.openAICompatible.rawValue,
             Key.aiEndpoint: "https://api.openai.com/v1",
             Key.aiModel: "",
+            Key.aiTranslationModel: "",
             Key.aiContextScope: AIContextScope.composition.rawValue,
             Key.aiConfirmBeforeSending: true,
             Key.aiCandidateReferenceEnabled: true,
@@ -284,6 +373,12 @@ enum AIIMEPreferences {
             Key.aiSystemTranslationEnabled: true,
             Key.aiAutomaticTranslationNetworkEnabled: false,
         ])
+        if needsInlineShortcutMigration, legacyTripleSpaceEnabled == false {
+            defaults.set(
+                InlineTranslationShortcut.disabled.rawValue,
+                forKey: Key.inlineTranslationShortcut
+            )
+        }
         // 0.3.11 and earlier exposed this as a picker. Migrate every persisted
         // value so stale settings can never place the AI reference in slot 1.
         if defaults.integer(forKey: Key.aiCandidatePosition)
@@ -357,6 +452,21 @@ enum AIIMEPreferences {
         UserDefaults.standard.bool(forKey: Key.quickSendEnabled)
     }
 
+    static var inlineTranslationShortcut: InlineTranslationShortcut {
+        let value = UserDefaults.standard.string(
+            forKey: Key.inlineTranslationShortcut
+        ) ?? ""
+        return InlineTranslationShortcut(rawValue: value) ?? .tripleSpace
+    }
+
+    static var translationInteractionMode: TranslationInteractionMode {
+        let value = UserDefaults.standard.string(
+            forKey: Key.translationInteractionMode
+        ) ?? ""
+        return TranslationInteractionMode(rawValue: value)
+            ?? .inlineReplacement
+    }
+
     static var pinyinSnapshot: PinyinPreferencesSnapshot {
         let rawValue = UserDefaults.standard.string(
             forKey: Key.pinyinFuzzyMode
@@ -388,6 +498,9 @@ enum AIIMEPreferences {
             ) ?? .openAICompatible,
             endpoint: defaults.string(forKey: Key.aiEndpoint) ?? "",
             model: defaults.string(forKey: Key.aiModel) ?? "",
+            translationModel: defaults.string(
+                forKey: Key.aiTranslationModel
+            ) ?? "",
             contextScope: AIContextScope(
                 rawValue: defaults.string(forKey: Key.aiContextScope) ?? ""
             ) ?? .composition,
