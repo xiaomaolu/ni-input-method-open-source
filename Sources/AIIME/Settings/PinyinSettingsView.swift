@@ -101,6 +101,10 @@ struct PinyinSettingsView: View {
                         "AI 或英文候选被选中 2 次后，会成为可离线出现的 Ni 本地记忆。",
                         systemImage: "sparkles.rectangle.stack"
                     )
+                    Label(
+                        "手动词条、自动记忆与导入导出可在左侧“个人词库”中管理。",
+                        systemImage: "books.vertical"
+                    )
                     Button("打开用户词库文件夹…") {
                         SettingsPlatformActions.openUserDataDirectory()
                     }

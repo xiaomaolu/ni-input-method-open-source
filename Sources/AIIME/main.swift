@@ -173,11 +173,13 @@ if CommandLine.arguments.contains("--diagnose-settings") {
     application.setActivationPolicy(.accessory)
     let diagnosticsPassed = MainActor.assumeIsolated {
         SettingsWindowController.shared.isConfigured
+            && DiagnosticsSettingsModel.configurationIsValid
             && SoftwareUpdateController.configurationIsValid
             && CandidateWindowController.layoutsPassDiagnostics
             && CandidateWindowController.surfacePassesDiagnostics
             && CandidateWindowController.borderTogglePassesDiagnostics
             && EnglishWordRecognizer.diagnosticsPass
+            && LocalCandidateMemoryStore.defaultPromotionThreshold == 2
             && AIIMEPreferences.aiSnapshot.candidatePosition
                 == AICandidatePlacementPolicy.fixedPosition
             && Set(PinyinFuzzyMode.allCases.map(\.schemaIdentifier)) == Set([
@@ -198,6 +200,7 @@ if CommandLine.arguments.contains("--diagnose-settings") {
         reportFailure("Settings window diagnostic failed")
     }
     print("settings_window=ready")
+    print("repair_center=ready")
     print("candidate_preferences=ready")
     print("pinyin_fuzzy_modes=ready")
     print("candidate_layouts=ready")
@@ -220,6 +223,7 @@ if CommandLine.arguments.contains("--diagnose-settings") {
     print("system_translation_fallback=ready")
     print("rime_user_learning=ready")
     print("local_candidate_memory=ready")
+    print("personal_lexicon_management=ready")
     print("emoji_symbols=ready")
     print("online_updates=ready")
     print("update_signature=ed25519")

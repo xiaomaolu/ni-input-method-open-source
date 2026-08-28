@@ -446,7 +446,7 @@ import Testing
     store.record(composition: "nice", candidate: "尼册", now: start.addingTimeInterval(4))
 
     let reloaded = LocalCandidateMemoryStore(fileURL: fileURL)
-    #expect(reloaded.suggestions(for: "ni'ce") == ["尼册", "nice"])
+    #expect(reloaded.suggestions(for: "ni'ce") == ["尼册"])
 }
 
 @Test func localCandidateMemoryCanBeCleared() throws {
@@ -462,6 +462,123 @@ import Testing
 
     #expect(store.suggestions(for: "nihao").isEmpty)
     #expect(!FileManager.default.fileExists(atPath: fileURL.path))
+}
+
+@Test func personalEntrySurfacesImmediatelyAndSurvivesLearnedCleanup() throws {
+    let directory = FileManager.default.temporaryDirectory
+        .appendingPathComponent(UUID().uuidString, isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let fileURL = directory.appendingPathComponent("candidate-memory.json")
+    let store = LocalCandidateMemoryStore(fileURL: fileURL)
+
+    try store.addPersonalEntry(composition: "xian zai", candidate: "现在")
+    store.record(composition: "xianzai", candidate: "现仔")
+    store.record(composition: "xianzai", candidate: "现仔")
+
+    #expect(store.suggestions(for: "XIAN-ZAI") == ["现在", "现仔"])
+    #expect(store.entries().first?.isPinned == true)
+    #expect(store.entries(matching: "xian zai").count == 2)
+    #expect(store.entries(matching: "现在").map(\.candidate) == ["现在"])
+
+    store.removeLearnedEntries()
+    #expect(store.suggestions(for: "xianzai") == ["现在"])
+    #expect(store.entries().count == 1)
+}
+
+@Test func personalEntryCanBeRemovedIndividually() throws {
+    let directory = FileManager.default.temporaryDirectory
+        .appendingPathComponent(UUID().uuidString, isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let fileURL = directory.appendingPathComponent("candidate-memory.json")
+    let store = LocalCandidateMemoryStore(fileURL: fileURL)
+
+    try store.addPersonalEntry(composition: "ni ime", candidate: "Ni输入法")
+    let entry = try #require(store.entries().first)
+    #expect(store.remove(entry))
+    #expect(store.entries().isEmpty)
+    #expect(!store.remove(entry))
+}
+
+@Test func personalLexiconTSVRoundTripsAndMergesDuplicates() throws {
+    let directory = FileManager.default.temporaryDirectory
+        .appendingPathComponent(UUID().uuidString, isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let sourceURL = directory.appendingPathComponent("source.json")
+    let destinationURL = directory.appendingPathComponent("destination.json")
+    let source = LocalCandidateMemoryStore(fileURL: sourceURL)
+
+    try source.addPersonalEntry(composition: "xian zai", candidate: "现在")
+    source.record(composition: "ai ime", candidate: "AI输入法")
+    source.record(composition: "ai ime", candidate: "AI输入法")
+
+    let exported = source.exportTSV()
+    let destination = LocalCandidateMemoryStore(fileURL: destinationURL)
+    #expect(try destination.importTSV(exported) == 2)
+    #expect(try destination.importTSV(exported) == 2)
+    #expect(destination.entries().count == 2)
+    #expect(destination.suggestions(for: "xianzai") == ["现在"])
+    #expect(destination.suggestions(for: "aiime") == ["AI输入法"])
+}
+
+@Test func choosingLocalAlternativeGraduallyUndoesStaleMemory() throws {
+    let directory = FileManager.default.temporaryDirectory
+        .appendingPathComponent(UUID().uuidString, isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let fileURL = directory.appendingPathComponent("candidate-memory.json")
+    let store = LocalCandidateMemoryStore(fileURL: fileURL)
+
+    for _ in 0..<3 {
+        store.record(composition: "ying wei da", candidate: "应为大")
+    }
+    #expect(store.suggestions(for: "yingweida") == ["应为大"])
+
+    store.noteAlternativeSelection(
+        composition: "ying wei da",
+        selectedCandidate: "因为大"
+    )
+    store.noteAlternativeSelection(
+        composition: "ying wei da",
+        selectedCandidate: "因为大"
+    )
+    #expect(store.suggestions(for: "yingweida").isEmpty)
+}
+
+@Test func inactiveLearnedEntriesMoveBehindRecentSelections() throws {
+    let directory = FileManager.default.temporaryDirectory
+        .appendingPathComponent(UUID().uuidString, isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let fileURL = directory.appendingPathComponent("candidate-memory.json")
+    let store = LocalCandidateMemoryStore(fileURL: fileURL)
+    let oldDate = "2024-01-01T00:00:00Z"
+    let recentDate = "2024-07-19T00:00:00Z"
+    let text = """
+    拼音\t词语\t选择次数\t固定\t最后使用
+    cishi\t旧候选\t4\t否\t\(oldDate)
+    cishi\t新候选\t3\t否\t\(recentDate)
+    """
+
+    try store.importTSV(text)
+    let now = try #require(ISO8601DateFormatter().date(from: recentDate))
+    #expect(store.suggestions(for: "cishi", now: now) == ["新候选", "旧候选"])
+}
+
+@Test func legacyCandidateMemoryWithoutPinnedFieldStillLoads() throws {
+    let directory = FileManager.default.temporaryDirectory
+        .appendingPathComponent(UUID().uuidString, isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let fileURL = directory.appendingPathComponent("candidate-memory.json")
+    try FileManager.default.createDirectory(
+        at: directory,
+        withIntermediateDirectories: true
+    )
+    let legacy = """
+    [{"composition":"nihao","candidateKey":"你好","candidate":"你好","selectionCount":2,"lastSelectedAt":1000}]
+    """
+    try legacy.write(to: fileURL, atomically: true, encoding: .utf8)
+
+    let store = LocalCandidateMemoryStore(fileURL: fileURL)
+    #expect(store.suggestions(for: "nihao") == ["你好"])
+    #expect(store.entries().first?.isPinned == false)
 }
 
 @Test func translationPromptRequestsTheAvailableCandidateSlots() throws {

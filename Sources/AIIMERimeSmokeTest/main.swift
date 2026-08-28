@@ -256,6 +256,148 @@ guard regressionFailures.isEmpty else {
     exit(1)
 }
 
+struct CuratedLexiconRow: Hashable {
+    let word: String
+    let code: String
+}
+
+func dictionaryRows(at url: URL) throws -> [(CuratedLexiconRow, Int)] {
+    let text = try String(contentsOf: url, encoding: .utf8)
+    var reachedBody = false
+    var rows: [(CuratedLexiconRow, Int)] = []
+    for rawLine in text.split(whereSeparator: \.isNewline) {
+        let line = String(rawLine)
+        if line == "..." {
+            reachedBody = true
+            continue
+        }
+        guard reachedBody, !line.isEmpty, !line.hasPrefix("#") else {
+            continue
+        }
+        let fields = line.split(
+            separator: "\t",
+            omittingEmptySubsequences: false
+        )
+        guard fields.count == 3, let weight = Int(fields[2]) else {
+            throw NSError(
+                domain: "AIIMERimeSmokeTest.CuratedLexicon",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "invalid row: \(line)"]
+            )
+        }
+        rows.append((
+            CuratedLexiconRow(
+                word: String(fields[0]),
+                code: String(fields[1])
+            ),
+            weight
+        ))
+    }
+    return rows
+}
+
+let resourceURL = URL(
+    fileURLWithPath: CommandLine.arguments[1],
+    isDirectory: true
+)
+let supplementURL = resourceURL.appendingPathComponent(
+    "ni_supplement.dict.yaml"
+)
+let supplementNoticeURL = resourceURL.appendingPathComponent(
+    "NOTICE.curated-supplement.md"
+)
+do {
+    let supplementRows = try dictionaryRows(at: supplementURL)
+    guard supplementRows.count >= 150 else {
+        throw NSError(
+            domain: "AIIMERimeSmokeTest.CuratedLexicon",
+            code: 2,
+            userInfo: [
+                NSLocalizedDescriptionKey:
+                    "expected at least 150 supplement entries, got \(supplementRows.count)",
+            ]
+        )
+    }
+
+    var seen = Set<CuratedLexiconRow>()
+    let validCodeCharacters = CharacterSet.lowercaseLetters.union(
+        .whitespaces
+    )
+    for (row, weight) in supplementRows {
+        guard
+            !row.word.isEmpty,
+            !row.code.isEmpty,
+            row.code == row.code.lowercased(),
+            row.code.unicodeScalars.allSatisfy(
+                validCodeCharacters.contains
+            ),
+            !row.code.contains("  "),
+            row.code.first != " ",
+            row.code.last != " ",
+            (180_000 ... 700_000).contains(weight),
+            seen.insert(row).inserted
+        else {
+            throw NSError(
+                domain: "AIIMERimeSmokeTest.CuratedLexicon",
+                code: 3,
+                userInfo: [
+                    NSLocalizedDescriptionKey:
+                        "invalid or duplicate supplement entry: \(row.word) / \(row.code)",
+                ]
+            )
+        }
+    }
+
+    var existingRows = Set<CuratedLexiconRow>()
+    for filename in [
+        "ni_core.dict.yaml",
+        "ni_modern.dict.yaml",
+        "pinyin_simp.dict.yaml",
+    ] {
+        let rows = try dictionaryRows(
+            at: resourceURL.appendingPathComponent(filename)
+        )
+        existingRows.formUnion(rows.map(\.0))
+    }
+    let crossLayerDuplicates = seen.intersection(existingRows)
+    guard crossLayerDuplicates.isEmpty else {
+        let values = crossLayerDuplicates
+            .map { "\($0.word)/\($0.code)" }
+            .sorted()
+            .joined(separator: ", ")
+        throw NSError(
+            domain: "AIIMERimeSmokeTest.CuratedLexicon",
+            code: 4,
+            userInfo: [
+                NSLocalizedDescriptionKey:
+                    "supplement duplicates existing dictionaries: \(values)",
+            ]
+        )
+    }
+
+    let notice = try String(
+        contentsOf: supplementNoticeURL,
+        encoding: .utf8
+    )
+    guard
+        notice.contains("https://nlp.ccnu.edu.cn/news/148"),
+        notice.contains("运行时 AI 不会直接编辑")
+    else {
+        throw NSError(
+            domain: "AIIMERimeSmokeTest.CuratedLexicon",
+            code: 5,
+            userInfo: [
+                NSLocalizedDescriptionKey:
+                    "supplement provenance or runtime policy is missing",
+            ]
+        )
+    }
+    print("Curated supplement: \(supplementRows.count) validated entries")
+} catch {
+    fputs("Curated supplement validation failed: \(error)\n", stderr)
+    exit(1)
+}
+
 session.clear()
 var emojiCandidates: [String] = []
 for scalar in "xiaolian".unicodeScalars {

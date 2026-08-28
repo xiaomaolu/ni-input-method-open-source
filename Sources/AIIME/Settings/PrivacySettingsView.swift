@@ -14,7 +14,7 @@ struct PrivacySettingsView: View {
                     Label("已启用 Rime 用户词频学习", systemImage: "brain.head.profile")
                     Label("模糊拼音模式只切换本机 Rime 方案", systemImage: "waveform.path")
                     Label("翻译选择记忆仅保存在本机", systemImage: "character.book.closed")
-                    Label("AI/英文候选记忆仅保存在本机", systemImage: "sparkles.rectangle.stack")
+                    Label("个人词条与 AI/英文候选记忆仅保存在本机", systemImage: "sparkles.rectangle.stack")
                     Label("自动翻译缓存仅保存在本机", systemImage: "internaldrive")
                     Label("AI 候选缓存仅保存在本机", systemImage: "bolt.horizontal.circle")
                     Label("用户词库位于你的个人资料库", systemImage: "folder")

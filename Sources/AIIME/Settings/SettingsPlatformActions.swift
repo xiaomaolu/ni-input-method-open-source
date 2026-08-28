@@ -58,6 +58,10 @@ enum SettingsPlatformActions {
         模糊拼音：\(pinyinSettings.fuzzyMode.title)
         用户数据：\(AIIMEPreferences.userDataURL.path)
         """
+        copyDiagnostics(report)
+    }
+
+    static func copyDiagnostics(_ report: String) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(report, forType: .string)
     }

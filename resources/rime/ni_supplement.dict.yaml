@@ -1,0 +1,195 @@
+# Ni输入法 AI 辅助整理补充词库
+# encoding: utf-8
+#
+# 该层只补充基础词库覆盖不足的现代词语。词条由 Codex 辅助整理，
+# 再经过确定性格式校验、重复检查与候选回归；运行时 AI 不会直接写入此文件。
+# 选词来源与维护规则见 NOTICE.curated-supplement.md。
+#
+# 权重分级：
+#   650000–700000  权威年度词语与高频通用术语
+#   500000–649999  稳定的技术、工作与数字生活词语
+#   300000–499999  场景词、产品词和仍在演化的表达
+#   180000–299999  容易产生歧义、只需进入候选的词语
+
+---
+name: ni_supplement
+version: "2026.08.28"
+sort: by_weight
+...
+
+# 国家语言资源监测与研究中心 2025 年度词语
+十五五规划	shi wu wu gui hua	700000
+九三阅兵	jiu san yue bing	650000
+全球治理倡议	quan qiu zhi li chang yi	620000
+深度求索	shen du qiu suo	650000
+苏超	su chao	420000
+票根经济	piao gen jing ji	650000
+育儿补贴	yu er bu tie	650000
+科学素养	ke xue su yang	620000
+网络生态治理	wang luo sheng tai zhi li	580000
+对等关税	dui deng guan shui	580000
+杭州六小龙	hang zhou liu xiao long	560000
+跨境支付通	kua jing zhi fu tong	520000
+现代化人民城市	xian dai hua ren min cheng shi	480000
+拉布布	la bu bu	450000
+新大众文艺	xin da zhong wen yi	520000
+敬自己一杯	jing zi ji yi bei	450000
+助我破鼎	zhu wo po ding	380000
+村咖	cun ka	400000
+浪浪山小妖怪	lang lang shan xiao yao guai	420000
+赛博对账	sai bo dui zhang	550000
+数字游民	shu zi you min	600000
+活人感	huo ren gan	480000
+预制菜	yu zhi cai	580000
+草台班子	cao tai ban zi	520000
+轻体	qing ti	220000
+
+# 2024 年度词语与已经稳定下来的网络表达
+黑神话悟空	hei shen hua wu kong	620000
+人工智能+	ren gong zhi neng jia	500000
+含金量还在上升	han jin liang hai zai shang sheng	520000
+班味儿	ban wei er	600000
+浓人淡人	nong ren dan ren	480000
+浓人	nong ren	300000
+淡人	dan ren	300000
+主理人	zhu li ren	600000
+超长期特别国债	chao chang qi te bie guo zhai	560000
+一揽子增量政策	yi lan zi zeng liang zheng ce	520000
+青年夜校	qing nian ye xiao	580000
+民营经济促进法	min ying jing ji cu jin fa	500000
+未来峰会	wei lai feng hui	420000
+本源悟空	ben yuan wu kong	450000
+伏羲一号	fu xi yi hao	450000
+全球南方	quan qiu nan fang	600000
+以旧换新	yi jiu huan xin	620000
+未来产业	wei lai chan ye	600000
+新职业	xin zhi ye	560000
+小孩哥	xiao hai ge	450000
+小孩姐	xiao hai jie	450000
+
+# AI、模型与智能软件
+生成式AI	sheng cheng shi ai	650000
+AI助手	ai zhu shou	650000
+AI编程	ai bian cheng	620000
+AI搜索	ai sou suo	600000
+AI翻译	ai fan yi	600000
+智能体工作流	zhi neng ti gong zuo liu	650000
+多智能体	duo zhi neng ti	620000
+智能体协议	zhi neng ti xie yi	550000
+模型上下文协议	mo xing shang xia wen xie yi	650000
+系统提示词	xi tong ti shi ci	620000
+提示词缓存	ti shi ci huan cun	560000
+上下文缓存	shang xia wen huan cun	600000
+长上下文	chang shang xia wen	600000
+工具调用	gong ju diao yong	650000
+函数调用	han shu diao yong	620000
+结构化输出	jie gou hua shu chu	620000
+结构化数据	jie gou hua shu ju	600000
+推理链	tui li lian	520000
+思维链	si wei lian	560000
+模型幻觉	mo xing huan jue	600000
+幻觉检测	huan jue jian ce	560000
+知识蒸馏	zhi shi zheng liu	580000
+模型蒸馏	mo xing zheng liu	580000
+量化模型	liang hua mo xing	580000
+开源权重	kai yuan quan zhong	560000
+混合专家模型	hun he zhuan jia mo xing	560000
+世界模型	shi jie mo xing	600000
+视觉语言模型	shi jue yu yan mo xing	600000
+文生图	wen sheng tu	600000
+图生图	tu sheng tu	550000
+文生视频	wen sheng shi pin	600000
+端侧推理	duan ce tui li	600000
+本地推理	ben di tui li	600000
+推理加速	tui li jia su	560000
+首字延迟	shou zi yan chi	520000
+每秒令牌	mei miao ling pai	480000
+向量检索	xiang liang jian suo	600000
+语义检索	yu yi jian suo	600000
+混合检索	hun he jian suo	560000
+重排序模型	chong pai xu mo xing	540000
+机器翻译	ji qi fan yi	600000
+语音转写	yu yin zhuan xie	580000
+实时转写	shi shi zhuan xie	580000
+
+# 开发工具与软件工作流
+模型上下文	mo xing shang xia wen	560000
+命令行工具	ming ling hang gong ju	600000
+代码补全	dai ma bu quan	620000
+代码生成	dai ma sheng cheng	620000
+代码审查	dai ma shen cha	620000
+代码重构	dai ma zhong gou	600000
+回归测试	hui gui ce shi	620000
+自动化测试	zi dong hua ce shi	600000
+持续集成	chi xu ji cheng	600000
+持续部署	chi xu bu shu	580000
+版本控制	ban ben kong zhi	600000
+远程仓库	yuan cheng cang ku	560000
+私有仓库	si you cang ku	580000
+合并请求	he bing qing qiu	560000
+拉取请求	la qu qing qiu	560000
+提交记录	ti jiao ji lu	560000
+构建产物	gou jian chan wu	560000
+依赖管理	yi lai guan li	560000
+包管理器	bao guan li qi	560000
+灰度发布	hui du fa bu	560000
+热更新	re geng xin	540000
+可观测性	ke guan ce xing	560000
+错误日志	cuo wu ri zhi	580000
+崩溃日志	beng kui ri zhi	580000
+性能分析	xing neng fen xi	580000
+内存泄漏	nei cun xie lou	580000
+快捷指令	kuai jie zhi ling	600000
+自动化工作流	zi dong hua gong zuo liu	600000
+无代码	wu dai ma	520000
+低代码	di dai ma	520000
+
+# 协作、内容创作与数字生活
+在线文档	zai xian wen dang	600000
+云文档	yun wen dang	600000
+协同编辑	xie tong bian ji	600000
+共享屏幕	gong xiang ping mu	600000
+屏幕录制	ping mu lu zhi	580000
+远程会议	yuan cheng hui yi	580000
+语音备忘录	yu yin bei wang lu	520000
+第二大脑	di er da nao	520000
+内容平台	nei rong ping tai	560000
+创作者中心	chuang zuo zhe zhong xin	520000
+创作者经济	chuang zuo zhe jing ji	560000
+直播切片	zhi bo qie pian	520000
+短剧出海	duan ju chu hai	540000
+微短剧	wei duan ju	580000
+探店	tan dian	520000
+穿搭博主	chuan da bo zhu	500000
+数码博主	shu ma bo zhu	500000
+知识博主	zhi shi bo zhu	500000
+情绪消费	qing xu xiao fei	520000
+悦己消费	yue ji xiao fei	520000
+首发经济	shou fa jing ji	560000
+银发经济	yin fa jing ji	560000
+谷子经济	gu zi jing ji	480000
+宠物经济	chong wu jing ji	520000
+夜间经济	ye jian jing ji	520000
+即时配送	ji shi pei song	560000
+前置仓	qian zhi cang	540000
+无人配送	wu ren pei song	520000
+无人出租车	wu ren chu zu che	520000
+智能座舱	zhi neng zuo cang	560000
+车路云一体化	che lu yun yi ti hua	520000
+
+# 常用英文产品与技术缩写，使用英文原样上屏
+MCP	mcp	620000
+RAG	rag	600000
+LLM	llm	600000
+AIGC	aigc	580000
+GitHub	github	620000
+GitLab	gitlab	540000
+Xcode	xcode	620000
+TestFlight	testflight	560000
+Homebrew	homebrew	560000
+Docker	docker	600000
+Kubernetes	kubernetes	560000
+Cursor	cursor	540000
+Claude Code	claude code	540000
+GitHub Copilot	github copilot	540000
+VS Code	vs code	560000

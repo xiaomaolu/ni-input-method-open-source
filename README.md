@@ -133,6 +133,12 @@ composition, it can reappear immediately without a network request. The first
 Rime candidate remains protected, and a later matching Rime candidate is
 promoted without losing Rime's own selection learning. This data is stored in
 `LocalCandidateMemory.json` alongside the other Ni user data.
+The “个人词库” settings page exposes that layer without editing Rime's active
+LevelDB files: users can add pinned entries that take effect immediately,
+search learned entries, delete individual mistakes, clear only automatic
+learning, and import or export a UTF-8 TSV backup. Selecting a different Rime
+candidate gradually lowers a stale Ni memory, while long-unused automatic
+entries move behind recent choices.
 Shift+Tab is retained only as an optional way to expand translation alternatives
 for the highlighted candidate.
 
@@ -176,7 +182,7 @@ conservative fuzzy initials/finals plus several adjacent-key mistakes, and
 The selected scheme takes effect on the next composition without reinstalling
 or restarting the input method.
 
-Every build now runs a clean-engine, 127-case candidate regression corpus. It
+Every build now runs a clean-engine, 147-case candidate regression corpus. It
 checks daily expressions, Ni product vocabulary, technical terms, proper nouns,
 current internet language, natural full sentences, English product names, and
 common fuzzy spellings against explicit top-1/top-3 expectations. The smoke suite

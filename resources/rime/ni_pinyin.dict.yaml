@@ -2,8 +2,9 @@
 # encoding: utf-8
 #
 # pinyin_simp 提供基础单字和旧有词频；ni_modern 提供经过筛选的现代词汇；
-# ni_core 保留产品词、网络新词和需要稳定首选的手工校准项。essay-zh-hans
-# 用作简体中文统计词汇表，帮助 Rime 生成更自然的整句候选。
+# ni_core 保留需要稳定首选的手工校准项；ni_supplement 是独立审核的
+# 现代词语补充层。essay-zh-hans 用作简体中文统计词汇表，帮助 Rime
+# 生成更自然的整句候选。
 
 ---
 name: ni_pinyin
@@ -13,6 +14,7 @@ vocabulary: essay-zh-hans
 max_phrase_length: 8
 import_tables:
   - ni_core
+  - ni_supplement
   - ni_modern
   - pinyin_simp
   - emoji

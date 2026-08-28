@@ -217,13 +217,14 @@ final class InputSession: NSObject, @unchecked Sendable {
             translationMemoryURL = AIIMEPreferences.translationMemoryURL
         }
         translationMemory = TranslationMemoryStore(fileURL: translationMemoryURL)
-        let localCandidateMemoryURL = diagnosticUserDataPath.map {
-            URL(fileURLWithPath: $0)
-                .appendingPathComponent("LocalCandidateMemory.json")
-        } ?? AIIMEPreferences.localCandidateMemoryURL
-        localCandidateMemory = LocalCandidateMemoryStore(
-            fileURL: localCandidateMemoryURL
-        )
+        if let diagnosticUserDataPath {
+            localCandidateMemory = LocalCandidateMemoryStore(
+                fileURL: URL(fileURLWithPath: diagnosticUserDataPath)
+                    .appendingPathComponent("LocalCandidateMemory.json")
+            )
+        } else {
+            localCandidateMemory = PersonalLexiconStore.shared
+        }
         let translationCacheURL = diagnosticUserDataPath.map {
             URL(fileURLWithPath: $0)
                 .appendingPathComponent("TranslationCache.json")
@@ -1534,6 +1535,10 @@ final class InputSession: NSObject, @unchecked Sendable {
         }
         switch currentDisplayCandidates[index].source {
         case let .rime(rimeIndex):
+            localCandidateMemory.noteAlternativeSelection(
+                composition: currentPreedit,
+                selectedCandidate: currentDisplayCandidates[index].item.text
+            )
             let result = rimeSession.selectVisibleCandidate(at: rimeIndex)
             return applyRimeResult(result, client: client)
         case let .memory(text):
