@@ -16,6 +16,8 @@ struct LayoutSettingsView: View {
     private var fillUsesSystem = true
     @AppStorage(AIIMEPreferences.Key.candidateFillColorHex)
     private var fillColorHex = CandidateColorDefaults.fillHex
+    @AppStorage(AIIMEPreferences.Key.candidateBorderEnabled)
+    private var borderEnabled = true
     @AppStorage(AIIMEPreferences.Key.candidateBorderUsesSystem)
     private var borderUsesSystem = true
     @AppStorage(AIIMEPreferences.Key.candidateBorderColorHex)
@@ -48,6 +50,7 @@ struct LayoutSettingsView: View {
                 accentColorHex: accentColorHex,
                 fillUsesSystem: fillUsesSystem,
                 fillColorHex: fillColorHex,
+                borderEnabled: borderEnabled,
                 borderUsesSystem: borderUsesSystem,
                 borderColorHex: borderColorHex,
                 translationMeaningCount: translationMeaningCount
@@ -84,14 +87,18 @@ struct LayoutSettingsView: View {
                         supportsOpacity: false
                     )
 
-                    Toggle("描边色跟随系统", isOn: $borderUsesSystem)
-                    ColorPicker(
-                        "自定义描边色",
-                        selection: borderColorBinding,
-                        supportsOpacity: false
-                    )
+                    Toggle("显示候选窗描边", isOn: $borderEnabled)
+                    Group {
+                        Toggle("描边色跟随系统", isOn: $borderUsesSystem)
+                        ColorPicker(
+                            "自定义描边色",
+                            selection: borderColorBinding,
+                            supportsOpacity: false
+                        )
+                    }
+                    .disabled(!borderEnabled)
 
-                    Text("可直接点击任意颜色井；选择新颜色后会自动关闭对应的“跟随系统”。")
+                    Text("关闭“显示候选窗描边”后不会绘制边框；选择新颜色会自动关闭对应的“跟随系统”。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
 
@@ -178,6 +185,7 @@ struct LayoutSettingsView: View {
     private func resetColors() {
         accentUsesSystem = true
         fillUsesSystem = true
+        borderEnabled = true
         borderUsesSystem = true
         accentColorHex = CandidateColorDefaults.accentHex
         fillColorHex = CandidateColorDefaults.fillHex

@@ -272,6 +272,56 @@ final class CandidateWindowController {
             && controller.panel.contentView === controller.candidateView
     }
 
+    static var borderTogglePassesDiagnostics: Bool {
+        guard
+            let bordered = renderedBorderDiagnosticData(enabled: true),
+            let borderless = renderedBorderDiagnosticData(enabled: false)
+        else {
+            return false
+        }
+        return bordered != borderless
+    }
+
+    private static func renderedBorderDiagnosticData(
+        enabled: Bool
+    ) -> Data? {
+        let view = CandidateContentView()
+        let size = view.update(
+            preedit: "ce shi",
+            candidates: ["测试", "测"],
+            highlightedIndex: 0,
+            settings: CandidatePreferencesSnapshot(
+                count: 5,
+                fontSize: 16,
+                layout: .horizontal,
+                appearance: .light,
+                showPreedit: true,
+                showNumbers: true,
+                panelOpacity: 1,
+                fillUsesSystem: false,
+                fillColorHex: "#FFFFFF",
+                borderEnabled: enabled,
+                borderUsesSystem: false,
+                borderColorHex: "#FF0000",
+                previousPageKey: "-",
+                nextPageKey: "="
+            )
+        )
+        view.frame = NSRect(origin: .zero, size: size)
+        view.displayIfNeeded()
+        guard let representation = view.bitmapImageRepForCachingDisplay(
+            in: view.bounds
+        ) else {
+            return nil
+        }
+        view.cacheDisplay(in: view.bounds, to: representation)
+        guard let bitmapData = representation.bitmapData else { return nil }
+        return Data(
+            bytes: bitmapData,
+            count: representation.bytesPerRow * representation.pixelsHigh
+        )
+    }
+
     static func renderDiagnosticPreview(to url: URL) throws {
         let view = CandidateContentView()
         let size = view.update(
@@ -574,14 +624,16 @@ private final class CandidateContentView: NSView {
                 .setFill()
             NSBezierPath(roundedRect: bounds, xRadius: 12, yRadius: 12).fill()
         }
-        resolvedBorderColor.withAlphaComponent(0.78).setStroke()
-        let border = NSBezierPath(
-            roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5),
-            xRadius: 11.5,
-            yRadius: 11.5
-        )
-        border.lineWidth = 1
-        border.stroke()
+        if settings.borderEnabled {
+            resolvedBorderColor.withAlphaComponent(0.78).setStroke()
+            let border = NSBezierPath(
+                roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5),
+                xRadius: 11.5,
+                yRadius: 11.5
+            )
+            border.lineWidth = 1
+            border.stroke()
+        }
 
         if settings.showPreedit {
             (preedit as NSString).draw(

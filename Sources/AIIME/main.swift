@@ -170,6 +170,7 @@ if CommandLine.arguments.contains("--diagnose-settings") {
             && SoftwareUpdateController.configurationIsValid
             && CandidateWindowController.layoutsPassDiagnostics
             && CandidateWindowController.surfacePassesDiagnostics
+            && CandidateWindowController.borderTogglePassesDiagnostics
             && EnglishWordRecognizer.diagnosticsPass
             && AIIMEPreferences.aiSnapshot.candidatePosition
                 == AICandidatePlacementPolicy.fixedPosition
@@ -196,6 +197,7 @@ if CommandLine.arguments.contains("--diagnose-settings") {
     print("candidate_layouts=ready")
     print("candidate_font_size=ready")
     print("candidate_colors=ready")
+    print("candidate_border_toggle=ready")
     if #available(macOS 26.0, *) {
         print("liquid_glass=ready")
     } else {

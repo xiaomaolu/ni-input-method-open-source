@@ -131,6 +131,7 @@ struct CandidatePreferencesSnapshot {
     let accentColorHex: String
     let fillUsesSystem: Bool
     let fillColorHex: String
+    let borderEnabled: Bool
     let borderUsesSystem: Bool
     let borderColorHex: String
     let translationMeaningCount: Int
@@ -149,6 +150,7 @@ struct CandidatePreferencesSnapshot {
         accentColorHex: String = CandidateColorDefaults.accentHex,
         fillUsesSystem: Bool = true,
         fillColorHex: String = CandidateColorDefaults.fillHex,
+        borderEnabled: Bool = true,
         borderUsesSystem: Bool = true,
         borderColorHex: String = CandidateColorDefaults.borderHex,
         previousPageKey: String,
@@ -166,6 +168,7 @@ struct CandidatePreferencesSnapshot {
         self.accentColorHex = accentColorHex
         self.fillUsesSystem = fillUsesSystem
         self.fillColorHex = fillColorHex
+        self.borderEnabled = borderEnabled
         self.borderUsesSystem = borderUsesSystem
         self.borderColorHex = borderColorHex
         self.translationMeaningCount = min(max(translationMeaningCount, 1), 2)
@@ -205,6 +208,7 @@ enum AIIMEPreferences {
         static let candidateAccentColorHex = "candidate.accentColorHex"
         static let candidateFillUsesSystem = "candidate.fillUsesSystem"
         static let candidateFillColorHex = "candidate.fillColorHex"
+        static let candidateBorderEnabled = "candidate.borderEnabled"
         static let candidateBorderUsesSystem = "candidate.borderUsesSystem"
         static let candidateBorderColorHex = "candidate.borderColorHex"
         static let candidateTranslationMeaningCount =
@@ -260,6 +264,7 @@ enum AIIMEPreferences {
             Key.candidateAccentColorHex: CandidateColorDefaults.accentHex,
             Key.candidateFillUsesSystem: true,
             Key.candidateFillColorHex: CandidateColorDefaults.fillHex,
+            Key.candidateBorderEnabled: true,
             Key.candidateBorderUsesSystem: true,
             Key.candidateBorderColorHex: CandidateColorDefaults.borderHex,
             Key.candidateTranslationMeaningCount: 1,
@@ -323,6 +328,9 @@ enum AIIMEPreferences {
             fillColorHex: defaults.string(
                 forKey: Key.candidateFillColorHex
             ) ?? CandidateColorDefaults.fillHex,
+            borderEnabled: defaults.bool(
+                forKey: Key.candidateBorderEnabled
+            ),
             borderUsesSystem: defaults.bool(
                 forKey: Key.candidateBorderUsesSystem
             ),

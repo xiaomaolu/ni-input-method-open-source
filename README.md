@@ -184,9 +184,10 @@ build runs smoke diagnostics for pinyin, paging, Emoji, punctuation, user data,
 clipboard passthrough, and quick send before packaging.
 
 Candidate appearance supports independent accent, fill, and border colors plus
-opacity. macOS 26 and later use native Liquid Glass (`NSGlassEffectView`) with
-the chosen fill color applied as a tint; earlier systems keep the custom
-translucent AppKit surface.
+opacity. The border can be disabled completely instead of being simulated with
+a transparent color. macOS 26 and later use native Liquid Glass
+(`NSGlassEffectView`) with the chosen fill color applied as a tint; earlier
+systems keep the custom translucent AppKit surface.
 
 The settings window uses a fixed native sidebar and a pinned page header rather
 than `NavigationSplitView`'s injected toolbar. This prevents page titles from

@@ -23,6 +23,8 @@ struct CandidateSettingsView: View {
     private var fillUsesSystem = true
     @AppStorage(AIIMEPreferences.Key.candidateFillColorHex)
     private var fillColorHex = CandidateColorDefaults.fillHex
+    @AppStorage(AIIMEPreferences.Key.candidateBorderEnabled)
+    private var borderEnabled = true
     @AppStorage(AIIMEPreferences.Key.candidateBorderUsesSystem)
     private var borderUsesSystem = true
     @AppStorage(AIIMEPreferences.Key.candidateBorderColorHex)
@@ -68,6 +70,7 @@ struct CandidateSettingsView: View {
                 accentColorHex: accentColorHex,
                 fillUsesSystem: fillUsesSystem,
                 fillColorHex: fillColorHex,
+                borderEnabled: borderEnabled,
                 borderUsesSystem: borderUsesSystem,
                 borderColorHex: borderColorHex,
                 translationMeaningCount: translationMeaningCount

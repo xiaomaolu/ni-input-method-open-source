@@ -53,6 +53,7 @@ struct CandidatePreview: View {
     let accentColorHex: String
     let fillUsesSystem: Bool
     let fillColorHex: String
+    let borderEnabled: Bool
     let borderUsesSystem: Bool
     let borderColorHex: String
     let translationMeaningCount: Int
@@ -163,10 +164,12 @@ struct CandidatePreview: View {
                     in: shape
                 )
                 .overlay {
-                    shape.stroke(
-                        Color(nsColor: borderNSColor).opacity(0.78),
-                        lineWidth: 1
-                    )
+                    if borderEnabled {
+                        shape.stroke(
+                            Color(nsColor: borderNSColor).opacity(0.78),
+                            lineWidth: 1
+                        )
+                    }
                 }
                 .shadow(color: .black.opacity(0.16), radius: 8, y: 3)
         } else {
@@ -176,10 +179,12 @@ struct CandidatePreview: View {
                     in: shape
                 )
                 .overlay {
-                    shape.stroke(
-                        Color(nsColor: borderNSColor).opacity(0.78),
-                        lineWidth: 1
-                    )
+                    if borderEnabled {
+                        shape.stroke(
+                            Color(nsColor: borderNSColor).opacity(0.78),
+                            lineWidth: 1
+                        )
+                    }
                 }
                 .shadow(color: .black.opacity(0.16), radius: 8, y: 3)
         }
