@@ -36,9 +36,15 @@ trap cleanup_release_work EXIT
 
 developer_id_identity="$(security find-identity -v -p codesigning 2>/dev/null \
     | awk -F '"' '/Developer ID Application:/ { print $2; exit }')"
+installer_identity="$(security find-identity -v 2>/dev/null \
+    | awk -F '"' '/Developer ID Installer:/ { print $2; exit }')"
 
 if [[ -z "$developer_id_identity" ]]; then
     echo "A Developer ID Application signing identity is required." >&2
+    exit 1
+fi
+if [[ -z "$installer_identity" ]]; then
+    echo "A Developer ID Installer signing identity is required." >&2
     exit 1
 fi
 
@@ -156,9 +162,14 @@ sed "s/__VERSION__/$VERSION/g" \
     "$PROJECT_ROOT/resources/AIIME-Distribution.xml" \
     > "$DISTRIBUTION_PATH"
 productbuild \
+    --sign "$installer_identity" \
     --distribution "$DISTRIBUTION_PATH" \
     --package-path "$WORK_ROOT" \
     "$PACKAGE_PATH"
+
+PACKAGE_SIGNATURE="$(pkgutil --check-signature "$PACKAGE_PATH" 2>&1)"
+printf '%s\n' "$PACKAGE_SIGNATURE"
+grep -Fq 'Developer ID Installer:' <<< "$PACKAGE_SIGNATURE"
 
 # Verify the user-visible product package retains the conditional logout action
 # and embeds the already-verified component package.
@@ -195,5 +206,5 @@ unregister_release_work_copies
 
 echo "Release image created at: $DMG_PATH"
 echo "Sparkle update package created at: $UPDATE_PACKAGE_PATH"
-echo "Note: the app and DMG are Developer ID signed; the pkg is unsigned because"
-echo "no Developer ID Installer identity is installed. Notarization is not complete."
+echo "The app, installer package, and DMG are Developer ID signed."
+echo "Run script/notarize_release.sh before preparing or publishing update assets."

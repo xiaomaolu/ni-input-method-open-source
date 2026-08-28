@@ -23,6 +23,11 @@ if [[ ! -x "$SIGN_UPDATE" || ! -x "$GENERATE_KEYS" ]]; then
     exit 1
 fi
 
+PACKAGE_SIGNATURE="$(pkgutil --check-signature "$PACKAGE" 2>&1)"
+printf '%s\n' "$PACKAGE_SIGNATURE"
+grep -Fq 'Developer ID Installer:' <<< "$PACKAGE_SIGNATURE"
+xcrun stapler validate "$PACKAGE"
+
 expected_public_key="$(plutil -extract SUPublicEDKey raw "$PLIST")"
 actual_public_key="$($GENERATE_KEYS --account "$ACCOUNT" -p)"
 if [[ "$actual_public_key" != "$expected_public_key" ]]; then

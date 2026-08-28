@@ -55,13 +55,22 @@ Create the local release image with:
 ```
 
 This produces `dist/Ni输入法-0.3.12.dmg`, containing a package that installs Ni输入法
-in `/Library/Input Methods`. The app and DMG are Developer ID signed with the
-identity available on this development Mac. The package is not distribution
-ready yet because a Developer ID Installer identity and notarization credentials
-are not configured. Installer requests logout only for a clean installation;
-updates rely on the post-install refresh and restart the canonical AIIME bundle.
-Packaging does not reinstall the installed input method, and all temporary
-`.app` payload/inspection copies are removed when the package finishes.
+in `/Library/Input Methods`. The app and DMG use Developer ID Application, and
+the installer package uses Developer ID Installer. Installer requests logout
+only for a clean installation; updates rely on the post-install refresh and
+restart the canonical AIIME bundle. Packaging does not reinstall the installed
+input method, and all temporary `.app` payload/inspection copies are removed
+when the package finishes.
+
+Before distribution, notarize both the Sparkle package and first-install DMG:
+
+```sh
+AIIME_NOTARY_PROFILE=NiInputMethodNotary ./script/notarize_release.sh
+```
+
+The keychain profile is created once with `xcrun notarytool store-credentials`.
+The script waits for Apple, staples the PKG ticket, rebuilds the DMG around that
+package, notarizes the outer container, and validates both tickets.
 
 ## Online updates
 
@@ -80,6 +89,7 @@ After creating the release DMG, prepare the two online update assets with:
 
 ```sh
 ./script/package_release.sh
+./script/notarize_release.sh
 ./script/prepare_update.sh
 ```
 
