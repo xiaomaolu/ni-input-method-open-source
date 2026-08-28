@@ -349,9 +349,10 @@ BOOL AIIMEVerifyInputSessionBridge(NSString **errorMessage) {
   }
 
   NSMenu *menu = [session aiimeMenuForClient:client];
-  BOOL menuReady = menu.numberOfItems >= 3 &&
+  BOOL menuReady = menu.numberOfItems >= 4 &&
       [[menu itemAtIndex:0] action] == @selector(showPreferences:) &&
-      [[menu itemAtIndex:2] action] == @selector(openUserDataDirectory:);
+      [[menu itemAtIndex:1] action] == NSSelectorFromString(@"checkForUpdates:") &&
+      [[menu itemAtIndex:3] action] == @selector(openUserDataDirectory:);
 
   NSEvent *pasteEvent = AIIMEDiagnosticKeyEvent(
       @"v", NSEventModifierFlagCommand);

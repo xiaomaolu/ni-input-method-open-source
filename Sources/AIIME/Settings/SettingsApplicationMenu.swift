@@ -11,6 +11,7 @@ enum SettingsApplicationMenu {
             applicationItem.submenu = NSMenu(title: ProductBrand.displayName)
             mainMenu.addItem(applicationItem)
         }
+        configureApplicationMenu(mainMenu.items[0].submenu)
         guard mainMenu.item(withTitle: editMenuTitle) == nil else {
             NSApp.mainMenu = mainMenu
             return
@@ -57,9 +58,34 @@ enum SettingsApplicationMenu {
         let requiredActions = [
             "undo:", "cut:", "copy:", "paste:", "selectAll:",
         ].map(NSSelectorFromString)
-        return requiredActions.allSatisfy { action in
+        let editMenuReady = requiredActions.allSatisfy { action in
             editMenu.items.contains { $0.action == action }
         }
+        let updateAction = #selector(SoftwareUpdateController.checkForUpdates(_:))
+        let updateMenuReady = NSApp.mainMenu?.items.first?.submenu?.items
+            .contains { $0.action == updateAction } == true
+        return editMenuReady && updateMenuReady
+    }
+
+    private static func configureApplicationMenu(_ menu: NSMenu?) {
+        guard
+            let menu,
+            !menu.items.contains(where: {
+                $0.action == #selector(
+                    SoftwareUpdateController.checkForUpdates(_:)
+                )
+            })
+        else {
+            return
+        }
+        let updater = SoftwareUpdateController.shared
+        let item = NSMenuItem(
+            title: "检查更新…",
+            action: #selector(SoftwareUpdateController.checkForUpdates(_:)),
+            keyEquivalent: ""
+        )
+        item.target = updater
+        menu.addItem(item)
     }
 
     private static func addItem(

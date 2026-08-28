@@ -108,6 +108,15 @@ stage_bundle() {
     cp "$build_binary" "$APP_BINARY"
     cp "$PROJECT_ROOT/Vendor/librime/lib/librime.1.17.0.dylib" \
         "$APP_FRAMEWORKS/librime.1.dylib"
+    local sparkle_framework
+    sparkle_framework="$BUILD_PATH/artifacts/sparkle/Sparkle/Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework"
+    if [[ ! -d "$sparkle_framework" ]]; then
+        echo "Sparkle.framework was not resolved by SwiftPM." >&2
+        exit 1
+    fi
+    # Sparkle is a versioned framework. ditto preserves the symlinks required
+    # by dyld and by Sparkle's own code-signing validation.
+    ditto "$sparkle_framework" "$APP_FRAMEWORKS/Sparkle.framework"
     cp "$PLIST_TEMPLATE" "$APP_CONTENTS/Info.plist"
     xcrun swift "$PROJECT_ROOT/script/generate_icons.swift" \
         "$APP_RESOURCES"
@@ -129,7 +138,6 @@ stage_bundle() {
     echo "Signing with: $signing_identity"
     local -a signing_options=(
         --force
-        --deep
         --sign "$signing_identity"
         --identifier "$BUNDLE_ID"
         --entitlements "$PROJECT_ROOT/resources/AIIME.entitlements"
@@ -137,8 +145,24 @@ stage_bundle() {
     if [[ "$signing_identity" == "Developer ID Application:"* ]]; then
         signing_options+=(--options runtime --timestamp)
     fi
-    codesign --force --sign "$signing_identity" \
+    local -a nested_signing_options=(--force --sign "$signing_identity")
+    if [[ "$signing_identity" == "Developer ID Application:"* ]]; then
+        nested_signing_options+=(--options runtime --timestamp)
+    fi
+    codesign "${nested_signing_options[@]}" \
         "$APP_FRAMEWORKS/librime.1.dylib"
+    local sparkle_version="$APP_FRAMEWORKS/Sparkle.framework/Versions/B"
+    codesign "${nested_signing_options[@]}" \
+        "$sparkle_version/XPCServices/Installer.xpc"
+    codesign "${nested_signing_options[@]}" \
+        --preserve-metadata=entitlements \
+        "$sparkle_version/XPCServices/Downloader.xpc"
+    codesign "${nested_signing_options[@]}" \
+        "$sparkle_version/Autoupdate"
+    codesign "${nested_signing_options[@]}" \
+        "$sparkle_version/Updater.app"
+    codesign "${nested_signing_options[@]}" \
+        "$APP_FRAMEWORKS/Sparkle.framework"
     codesign "${signing_options[@]}" "$APP_BUNDLE"
     codesign --verify --deep --strict "$APP_BUNDLE"
 
@@ -177,6 +201,7 @@ stage_bundle() {
     test -f "$APP_RESOURCES/LocalTranslationDictionary.json"
     test -f "$APP_RESOURCES/LocalTranslationGlossary.tsv"
     test -f "$APP_RESOURCES/CC-CEDICT-NOTICE.txt"
+    test -f "$APP_FRAMEWORKS/Sparkle.framework/Versions/B/Sparkle"
     test -f "$APP_RESOURCES/RimeData/candidate_regression.tsv"
     test -f "$APP_RESOURCES/RimeData/aiime_pinyin_precise.schema.yaml"
     test -f "$APP_RESOURCES/RimeData/aiime_pinyin_broad.schema.yaml"
@@ -191,6 +216,8 @@ stage_bundle() {
     [[ "$(plutil -extract LSBackgroundOnly raw "$plist")" == "true" ]]
     [[ "$(plutil -extract CFBundleDevelopmentRegion raw "$plist")" \
         == "zh-Hans" ]]
+    [[ "$(plutil -extract SUFeedURL raw "$plist")" == https://* ]]
+    [[ -n "$(plutil -extract SUPublicEDKey raw "$plist")" ]]
     test ! -e "$APP_RESOURCES/InfoPlist.strings"
     test -f "$APP_RESOURCES/$menu_icon"
     [[ "$(sips -g hasAlpha "$app_icon_path" 2>/dev/null \
@@ -200,6 +227,8 @@ stage_bundle() {
     "$APP_BINARY" --diagnose-bundle
     "$APP_BINARY" --diagnose-session
     "$APP_BINARY" --diagnose-settings
+    otool -L "$APP_BINARY" | grep -Fq \
+        '@rpath/Sparkle.framework/Versions/B/Sparkle'
 }
 
 install_bundle() {

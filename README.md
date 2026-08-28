@@ -1,6 +1,6 @@
 # Ni输入法
 
-Ni输入法 is a lightweight, native macOS input method. Version 0.3.11 integrates
+Ni输入法 is a lightweight, native macOS input method. Version 0.3.12 integrates
 librime with a compact Simplified Chinese pinyin dictionary, selectable fuzzy
 pinyin, local user-frequency learning, Chinese punctuation, full-width symbols,
 and pinyin-matched Emoji. It
@@ -54,7 +54,7 @@ Create the local release image with:
 ./script/package_release.sh
 ```
 
-This produces `dist/Ni输入法-0.3.11.dmg`, containing a package that installs Ni输入法
+This produces `dist/Ni输入法-0.3.12.dmg`, containing a package that installs Ni输入法
 in `/Library/Input Methods`. The app and DMG are Developer ID signed with the
 identity available on this development Mac. The package is not distribution
 ready yet because a Developer ID Installer identity and notarization credentials
@@ -62,6 +62,31 @@ are not configured. Installer requests logout only for a clean installation;
 updates rely on the post-install refresh and restart the canonical AIIME bundle.
 Packaging does not reinstall the installed input method, and all temporary
 `.app` payload/inspection copies are removed when the package finishes.
+
+## Online updates
+
+Ni uses Sparkle 2.9.2 with package-based updates because the input method is
+installed in `/Library/Input Methods`. The About page includes “检查更新”, an
+automatic-check toggle, the last check time, and a link to release notes. A
+package update always asks for administrator authorization, but an ordinary
+upgrade is refreshed by the post-install script and does not request logout.
+
+The update feed and every update package are signed with a dedicated Ed25519
+key. Its public half is bundled as `SUPublicEDKey`; the private half remains in
+the developer login Keychain under account
+`com.bluuemp.inputmethod.aiime` and is never committed.
+
+After creating the release DMG, prepare the two online update assets with:
+
+```sh
+./script/package_release.sh
+./script/prepare_update.sh
+```
+
+Upload `dist/NiInputMethod-<version>.pkg` and `dist/appcast.xml` to the public
+binary-only repository's matching `v<version>` GitHub release. Source code may
+remain private; the feed and package must be reachable without a GitHub login
+for installed copies to update.
 
 ## Current milestone
 

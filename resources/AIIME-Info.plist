@@ -21,7 +21,7 @@
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.3.11</string>
+    <string>0.3.12</string>
     <key>CFBundleSignature</key>
     <string>????</string>
     <key>CFBundleSupportedPlatforms</key>
@@ -29,7 +29,21 @@
         <string>MacOSX</string>
     </array>
     <key>CFBundleVersion</key>
-    <string>31</string>
+    <string>32</string>
+    <key>SUFeedURL</key>
+    <string>https://github.com/xiaomaolu/ni-input-method-releases/releases/latest/download/appcast.xml</string>
+    <key>SUPublicEDKey</key>
+    <string>5qeAXxqMnU9mL0dhfbmHARY9dX8e2Iytb9CwJld5ql4=</string>
+    <key>SUEnableAutomaticChecks</key>
+    <true/>
+    <key>SUScheduledCheckInterval</key>
+    <integer>86400</integer>
+    <key>SUAllowsAutomaticUpdates</key>
+    <false/>
+    <key>SUShowReleaseNotes</key>
+    <true/>
+    <key>SURequireSignedFeed</key>
+    <true/>
     <key>TISInputSourceID</key>
     <string>com.bluuemp.inputmethod.aiime</string>
     <key>ComponentInputModeDict</key>

@@ -167,6 +167,7 @@ if CommandLine.arguments.contains("--diagnose-settings") {
     application.setActivationPolicy(.accessory)
     let diagnosticsPassed = MainActor.assumeIsolated {
         SettingsWindowController.shared.isConfigured
+            && SoftwareUpdateController.configurationIsValid
             && CandidateWindowController.layoutsPassDiagnostics
             && CandidateWindowController.surfacePassesDiagnostics
             && EnglishWordRecognizer.diagnosticsPass
@@ -212,6 +213,8 @@ if CommandLine.arguments.contains("--diagnose-settings") {
     print("rime_user_learning=ready")
     print("local_candidate_memory=ready")
     print("emoji_symbols=ready")
+    print("online_updates=ready")
+    print("update_signature=ed25519")
     exit(EXIT_SUCCESS)
 }
 
@@ -243,6 +246,7 @@ if CommandLine.arguments.contains("--show-settings") {
     let application = NSApplication.shared
     application.setActivationPolicy(.accessory)
     MainActor.assumeIsolated {
+        _ = SoftwareUpdateController.shared
         SettingsWindowController.shared.show()
     }
     application.run()
@@ -320,5 +324,8 @@ logger.notice(
 
 let application = NSApplication.shared
 application.setActivationPolicy(.accessory)
+MainActor.assumeIsolated {
+    _ = SoftwareUpdateController.shared
+}
 application.run()
 withExtendedLifetime(inputMethodServer) {}

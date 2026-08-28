@@ -14,6 +14,7 @@ PAYLOAD_ROOT="$WORK_ROOT/payload"
 DMG_SOURCE="$WORK_ROOT/dmg"
 COMPONENT_PACKAGE_PATH="$WORK_ROOT/$APP_NAME-component.pkg"
 PACKAGE_PATH="$RELEASE_ROOT/安装 $DISPLAY_NAME.pkg"
+UPDATE_PACKAGE_PATH="$PROJECT_ROOT/dist/NiInputMethod-$VERSION.pkg"
 DMG_PATH="$PROJECT_ROOT/dist/$DISPLAY_NAME-$VERSION.dmg"
 PACKAGE_EXPANSION="$WORK_ROOT/package-inspection"
 PRODUCT_EXPANSION="$WORK_ROOT/product-inspection"
@@ -57,6 +58,7 @@ done < <(find "$RELEASE_ROOT" "$PROJECT_ROOT/dist/$APP_NAME.app" \
 
 rm -rf "$RELEASE_ROOT"
 rm -rf "$PROJECT_ROOT/dist/$APP_NAME.app"
+rm -f "$UPDATE_PACKAGE_PATH"
 mkdir -p "$RELEASE_ROOT" "$PAYLOAD_ROOT/Library/Input Methods" "$DMG_SOURCE"
 
 # Build a complete destination-root payload. The explicit component policy
@@ -97,6 +99,7 @@ if find "$PACKAGE_EXPANSION/Payload" -type d -name '*.localized' | grep -q .; th
     exit 1
 fi
 test -x "$EXPECTED_PAYLOAD/Contents/MacOS/$APP_NAME"
+test -f "$EXPECTED_PAYLOAD/Contents/Frameworks/Sparkle.framework/Versions/B/Sparkle"
 test -f "$EXPECTED_PAYLOAD/Contents/Resources/Assets.car"
 test -f "$EXPECTED_PAYLOAD/Contents/Resources/AIIMEAppIcon.icns"
 test -f "$EXPECTED_PAYLOAD/Contents/Resources/AIIMEInputLogo.pdf"
@@ -118,6 +121,10 @@ test ! -e "$EXPECTED_PAYLOAD/Contents/Resources/InfoPlist.strings"
     "$EXPECTED_PAYLOAD/Contents/Info.plist")" == "true" ]]
 [[ "$(plutil -extract CFBundleDevelopmentRegion raw \
     "$EXPECTED_PAYLOAD/Contents/Info.plist")" == "zh-Hans" ]]
+[[ "$(plutil -extract SUFeedURL raw \
+    "$EXPECTED_PAYLOAD/Contents/Info.plist")" == https://* ]]
+[[ -n "$(plutil -extract SUPublicEDKey raw \
+    "$EXPECTED_PAYLOAD/Contents/Info.plist")" ]]
 [[ "$(/usr/libexec/PlistBuddy \
     -c 'Print :com.bluuemp.inputmethod.aiime.pinyin' \
     "$EXPECTED_PAYLOAD/Contents/Resources/zh-Hans.lproj/InfoPlist.strings")" \
@@ -165,6 +172,10 @@ grep -Fq "'RequireLogout' : 'None'" \
 test -d "$PRODUCT_EXPANSION/$APP_NAME-component.pkg"
 rm -rf "$PRODUCT_EXPANSION"
 
+# Sparkle installs a flat package directly. Keep the localized package name in
+# the DMG, and publish this byte-identical ASCII-named copy as the update asset.
+cp "$PACKAGE_PATH" "$UPDATE_PACKAGE_PATH"
+
 cp "$PACKAGE_PATH" "$DMG_SOURCE/"
 cp "$PROJECT_ROOT/resources/DMG-README.txt" \
     "$DMG_SOURCE/安装说明.txt"
@@ -183,5 +194,6 @@ hdiutil verify "$DMG_PATH"
 unregister_release_work_copies
 
 echo "Release image created at: $DMG_PATH"
+echo "Sparkle update package created at: $UPDATE_PACKAGE_PATH"
 echo "Note: the app and DMG are Developer ID signed; the pkg is unsigned because"
 echo "no Developer ID Installer identity is installed. Notarization is not complete."

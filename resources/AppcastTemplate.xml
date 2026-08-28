@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0"
+     xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+    <channel>
+        <title>Ni输入法 稳定版更新</title>
+        <link>https://github.com/xiaomaolu/ni-input-method-releases/releases</link>
+        <description>Ni输入法的已签名稳定版更新。</description>
+        <language>zh-Hans</language>
+        <item>
+            <title>Ni输入法 __VERSION__</title>
+            <link>https://github.com/xiaomaolu/ni-input-method-releases/releases/tag/v__VERSION__</link>
+            <pubDate>__PUBDATE__</pubDate>
+            <sparkle:version>__BUILD__</sparkle:version>
+            <sparkle:shortVersionString>__VERSION__</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <description><![CDATA[
+                <p>Ni输入法 __VERSION__ 已准备好安装。</p>
+                <p>完整更新说明可在发布页面查看。</p>
+            ]]></description>
+            <enclosure
+                url="https://github.com/xiaomaolu/ni-input-method-releases/releases/download/v__VERSION__/NiInputMethod-__VERSION__.pkg"
+                length="__LENGTH__"
+                type="application/octet-stream"
+                sparkle:edSignature="__SIGNATURE__"
+                sparkle:installationType="package"/>
+        </item>
+    </channel>
+</rss>

@@ -10,6 +10,12 @@ let package = Package(
     products: [
         .executable(name: "AIIME", targets: ["AIIME"]),
     ],
+    dependencies: [
+        .package(
+            url: "https://github.com/sparkle-project/Sparkle",
+            exact: "2.9.2"
+        ),
+    ],
     targets: [
         .target(name: "AIIMEAI"),
         .target(name: "AIIMEDiagnostics"),
@@ -48,6 +54,7 @@ let package = Package(
                 "AIIMEDiagnostics",
                 "AIIMEBridge",
                 "AIIMEInputControllerShim",
+                .product(name: "Sparkle", package: "Sparkle"),
             ],
             linkerSettings: [
                 .linkedFramework("AppKit"),

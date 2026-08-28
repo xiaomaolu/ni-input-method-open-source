@@ -359,6 +359,15 @@ final class InputSession: NSObject, @unchecked Sendable {
         )
         settingsItem.keyEquivalentModifierMask = [.command]
         menu.addItem(settingsItem)
+
+        let updateController = SoftwareUpdateController.shared
+        let updateItem = NSMenuItem(
+            title: "检查更新…",
+            action: #selector(SoftwareUpdateController.checkForUpdates(_:)),
+            keyEquivalent: ""
+        )
+        updateItem.target = updateController
+        menu.addItem(updateItem)
         menu.addItem(.separator())
 
         let userDataItem = NSMenuItem(
