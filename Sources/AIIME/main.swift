@@ -218,6 +218,22 @@ if CommandLine.arguments.contains("--diagnose-settings") {
     exit(EXIT_SUCCESS)
 }
 
+if CommandLine.arguments.contains("--diagnose-updater") {
+    let application = NSApplication.shared
+    application.setActivationPolicy(.accessory)
+    do {
+        try MainActor.assumeIsolated {
+            try SoftwareUpdateController.validateStartup()
+        }
+    } catch {
+        reportFailure(
+            "Software updater diagnostic failed: \(error.localizedDescription)"
+        )
+    }
+    print("updater=ready")
+    exit(EXIT_SUCCESS)
+}
+
 if let previewArgument = CommandLine.arguments.firstIndex(
     of: "--render-candidate-preview"
 ) {

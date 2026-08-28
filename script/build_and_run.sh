@@ -218,6 +218,9 @@ stage_bundle() {
         == "zh-Hans" ]]
     [[ "$(plutil -extract SUFeedURL raw "$plist")" == https://* ]]
     [[ -n "$(plutil -extract SUPublicEDKey raw "$plist")" ]]
+    [[ "$(plutil -extract SURequireSignedFeed raw "$plist")" == "true" ]]
+    [[ "$(plutil -extract SUVerifyUpdateBeforeExtraction raw "$plist")" \
+        == "true" ]]
     test ! -e "$APP_RESOURCES/InfoPlist.strings"
     test -f "$APP_RESOURCES/$menu_icon"
     [[ "$(sips -g hasAlpha "$app_icon_path" 2>/dev/null \
@@ -227,6 +230,7 @@ stage_bundle() {
     "$APP_BINARY" --diagnose-bundle
     "$APP_BINARY" --diagnose-session
     "$APP_BINARY" --diagnose-settings
+    "$APP_BINARY" --diagnose-updater
     otool -L "$APP_BINARY" | grep -Fq \
         '@rpath/Sparkle.framework/Versions/B/Sparkle'
 }

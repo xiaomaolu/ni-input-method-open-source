@@ -131,6 +131,10 @@ test ! -e "$EXPECTED_PAYLOAD/Contents/Resources/InfoPlist.strings"
     "$EXPECTED_PAYLOAD/Contents/Info.plist")" == https://* ]]
 [[ -n "$(plutil -extract SUPublicEDKey raw \
     "$EXPECTED_PAYLOAD/Contents/Info.plist")" ]]
+[[ "$(plutil -extract SURequireSignedFeed raw \
+    "$EXPECTED_PAYLOAD/Contents/Info.plist")" == "true" ]]
+[[ "$(plutil -extract SUVerifyUpdateBeforeExtraction raw \
+    "$EXPECTED_PAYLOAD/Contents/Info.plist")" == "true" ]]
 [[ "$(/usr/libexec/PlistBuddy \
     -c 'Print :com.bluuemp.inputmethod.aiime.pinyin' \
     "$EXPECTED_PAYLOAD/Contents/Resources/zh-Hans.lproj/InfoPlist.strings")" \
@@ -142,6 +146,7 @@ codesign --verify --deep --strict "$EXPECTED_PAYLOAD"
 "$EXPECTED_PAYLOAD/Contents/MacOS/$APP_NAME" --diagnose-engine
 "$EXPECTED_PAYLOAD/Contents/MacOS/$APP_NAME" --diagnose-session
 "$EXPECTED_PAYLOAD/Contents/MacOS/$APP_NAME" --diagnose-settings
+"$EXPECTED_PAYLOAD/Contents/MacOS/$APP_NAME" --diagnose-updater
 BINARY_STRINGS="$WORK_ROOT/$APP_NAME-binary.strings"
 strings "$EXPECTED_PAYLOAD/Contents/MacOS/$APP_NAME" > "$BINARY_STRINGS"
 grep -Fq 'handleEvent:client:' "$BINARY_STRINGS"

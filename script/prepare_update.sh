@@ -23,6 +23,10 @@ if [[ ! -x "$SIGN_UPDATE" || ! -x "$GENERATE_KEYS" ]]; then
     exit 1
 fi
 
+[[ "$(plutil -extract SURequireSignedFeed raw "$PLIST")" == "true" ]]
+[[ "$(plutil -extract SUVerifyUpdateBeforeExtraction raw "$PLIST")" \
+    == "true" ]]
+
 PACKAGE_SIGNATURE="$(pkgutil --check-signature "$PACKAGE" 2>&1)"
 printf '%s\n' "$PACKAGE_SIGNATURE"
 grep -Fq 'Developer ID Installer:' <<< "$PACKAGE_SIGNATURE"

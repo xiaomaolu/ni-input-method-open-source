@@ -44,6 +44,8 @@
     <true/>
     <key>SURequireSignedFeed</key>
     <true/>
+    <key>SUVerifyUpdateBeforeExtraction</key>
+    <true/>
     <key>TISInputSourceID</key>
     <string>com.bluuemp.inputmethod.aiime</string>
     <key>ComponentInputModeDict</key>

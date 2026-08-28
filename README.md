@@ -74,15 +74,18 @@ package, notarizes the outer container, and validates both tickets.
 
 ## Online updates
 
-Ni uses Sparkle 2.9.2 with package-based updates because the input method is
+Ni uses Sparkle 2.9.6 with package-based updates because the input method is
 installed in `/Library/Input Methods`. The About page includes “检查更新”, an
 automatic-check toggle, the last check time, and a link to release notes. A
 package update always asks for administrator authorization, but an ordinary
 upgrade is refreshed by the post-install script and does not request logout.
 
 The update feed and every update package are signed with a dedicated Ed25519
-key. Its public half is bundled as `SUPublicEDKey`; the private half remains in
-the developer login Keychain under account
+key. Signed-feed validation and pre-extraction package verification must remain
+enabled together. The background input method also supplies Sparkle's gentle
+reminder delegate so scheduled update alerts remain discoverable. The public
+key is bundled as `SUPublicEDKey`; the private half remains in the developer
+login Keychain under account
 `com.bluuemp.inputmethod.aiime` and is never committed.
 
 After creating the release DMG, prepare the two online update assets with:
