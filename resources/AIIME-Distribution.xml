@@ -13,6 +13,5 @@
         <pkg-ref id="com.bluuemp.inputmethod.aiime.pkg"/>
     </choice>
     <pkg-ref id="com.bluuemp.inputmethod.aiime.pkg"
-             version="__VERSION__"
-             onConclusionScript="choices['com.bluuemp.inputmethod.aiime.pkg'].packageUpgradeAction == 'clean' ? 'RequireLogout' : 'None'">AIIME-component.pkg</pkg-ref>
+             version="__VERSION__">AIIME-component.pkg</pkg-ref>
 </installer-gui-script>

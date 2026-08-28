@@ -21,7 +21,7 @@
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.3.12</string>
+    <string>0.3.13</string>
     <key>CFBundleSignature</key>
     <string>????</string>
     <key>CFBundleSupportedPlatforms</key>
@@ -29,7 +29,7 @@
         <string>MacOSX</string>
     </array>
     <key>CFBundleVersion</key>
-    <string>32</string>
+    <string>33</string>
     <key>SUFeedURL</key>
     <string>https://github.com/xiaomaolu/ni-input-method-releases/releases/latest/download/appcast.xml</string>
     <key>SUPublicEDKey</key>

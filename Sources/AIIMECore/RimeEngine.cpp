@@ -55,7 +55,7 @@ class RimeRuntime {
     traits.user_data_dir = user_data_path_.c_str();
     traits.distribution_name = "Ni输入法";
     traits.distribution_code_name = "aiime";
-    traits.distribution_version = "0.3.11";
+    traits.distribution_version = "0.3.13";
     traits.app_name = "rime.aiime";
     traits.min_log_level = 1;
     traits.log_dir = "";

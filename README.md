@@ -1,6 +1,6 @@
 # Ni输入法
 
-Ni输入法 is a lightweight, native macOS input method. Version 0.3.12 integrates
+Ni输入法 is a lightweight, native macOS input method. Version 0.3.13 integrates
 librime with a compact Simplified Chinese pinyin dictionary, selectable fuzzy
 pinyin, local user-frequency learning, Chinese punctuation, full-width symbols,
 and pinyin-matched Emoji. It
@@ -32,10 +32,11 @@ Type `nihao` and press Space to commit `你好`. The current build shows the
 pinyin composition inline and a configurable native candidate window near the
 cursor.
 
-macOS caches input-method registration and icons per login session. A clean,
-first installation asks for one logout. Normal updates restart and re-register
-Ni输入法 in place and do not force a logout; use a manual logout only when macOS
-keeps a stale registration or icon despite that refresh.
+macOS caches input-method registration and icons per login session. Both clean
+installations and normal updates register Ni输入法, refresh the relevant text
+input services, and start the canonical bundle without ending the user's login
+session. Use a manual logout only as a last resort when macOS keeps a stale
+registration or icon despite that refresh.
 
 To watch those events:
 
@@ -54,13 +55,13 @@ Create the local release image with:
 ./script/package_release.sh
 ```
 
-This produces `dist/Ni输入法-0.3.12.dmg`, containing a package that installs Ni输入法
+This produces `dist/Ni输入法-0.3.13.dmg`, containing a package that installs Ni输入法
 in `/Library/Input Methods`. The app and DMG use Developer ID Application, and
-the installer package uses Developer ID Installer. Installer requests logout
-only for a clean installation; updates rely on the post-install refresh and
-restart the canonical AIIME bundle. Packaging does not reinstall the installed
-input method, and all temporary `.app` payload/inspection copies are removed
-when the package finishes.
+the installer package uses Developer ID Installer. Neither a clean installation
+nor an update requests logout, restart, or shutdown; both rely on the
+post-install refresh and start the canonical AIIME bundle. Packaging does not
+reinstall the installed input method, and all temporary `.app`
+payload/inspection copies are removed when the package finishes.
 
 Before distribution, notarize both the Sparkle package and first-install DMG:
 

@@ -160,9 +160,9 @@ echo "Verified package destination: /Library/Input Methods/$APP_NAME.app"
 rm -rf "$PACKAGE_EXPANSION"
 unregister_release_work_copies
 
-# A brand-new InputMethodKit registration needs a new login session. An update
-# can be reloaded by postinstall, so the distribution only requests logout for
-# Installer's clean-install action.
+# The postinstall script registers and enables the input source in the active
+# GUI session, refreshes the relevant macOS services, and starts the canonical
+# bundle. Never end the user's entire login session as an installer conclusion.
 sed "s/__VERSION__/$VERSION/g" \
     "$PROJECT_ROOT/resources/AIIME-Distribution.xml" \
     > "$DISTRIBUTION_PATH"
@@ -176,15 +176,15 @@ PACKAGE_SIGNATURE="$(pkgutil --check-signature "$PACKAGE_PATH" 2>&1)"
 printf '%s\n' "$PACKAGE_SIGNATURE"
 grep -Fq 'Developer ID Installer:' <<< "$PACKAGE_SIGNATURE"
 
-# Verify the user-visible product package retains the conditional logout action
-# and embeds the already-verified component package.
+# Verify the user-visible product package cannot request a logout, restart, or
+# shutdown and still embeds the already-verified component package.
 pkgutil --expand "$PACKAGE_PATH" "$PRODUCT_EXPANSION"
-grep -Fq 'onConclusionScript=' \
-    "$PRODUCT_EXPANSION/Distribution"
-grep -Fq "packageUpgradeAction == 'clean'" \
-    "$PRODUCT_EXPANSION/Distribution"
-grep -Fq "'RequireLogout' : 'None'" \
-    "$PRODUCT_EXPANSION/Distribution"
+if grep -Eq \
+    'onConclusionScript|RequireLogout|RequireRestart|RequireShutdown' \
+    "$PRODUCT_EXPANSION/Distribution"; then
+    echo "Package verification failed: installer requests a session-ending action." >&2
+    exit 1
+fi
 test -d "$PRODUCT_EXPANSION/$APP_NAME-component.pkg"
 rm -rf "$PRODUCT_EXPANSION"
 
