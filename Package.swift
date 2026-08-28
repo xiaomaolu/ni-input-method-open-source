@@ -1,0 +1,92 @@
+// swift-tools-version: 6.0
+
+import PackageDescription
+
+let package = Package(
+    name: "AIIME",
+    platforms: [
+        .macOS(.v14),
+    ],
+    products: [
+        .executable(name: "AIIME", targets: ["AIIME"]),
+    ],
+    targets: [
+        .target(name: "AIIMEAI"),
+        .target(name: "AIIMEDiagnostics"),
+        .target(
+            name: "AIIMECore",
+            cxxSettings: [
+                .unsafeFlags(["-std=c++17"]),
+                .unsafeFlags(["-I", "Vendor/librime/include"]),
+            ]
+        ),
+        .target(
+            name: "AIIMEBridge",
+            dependencies: ["AIIMECore"],
+            cxxSettings: [
+                .unsafeFlags(["-std=c++17"]),
+            ]
+        ),
+        .target(
+            name: "AIIMEInputControllerShim",
+            cSettings: [
+                // InputMethodKit owns controller instances. Keeping this
+                // narrow compatibility layer under Objective-C MRC avoids
+                // Swift ARC participating in that legacy lifecycle.
+                .unsafeFlags(["-fno-objc-arc"]),
+            ],
+            linkerSettings: [
+                .linkedFramework("AppKit"),
+                .linkedFramework("InputMethodKit"),
+                .linkedFramework("OSLog"),
+            ]
+        ),
+        .executableTarget(
+            name: "AIIME",
+            dependencies: [
+                "AIIMEAI",
+                "AIIMEDiagnostics",
+                "AIIMEBridge",
+                "AIIMEInputControllerShim",
+            ],
+            linkerSettings: [
+                .linkedFramework("AppKit"),
+                .linkedFramework("Carbon"),
+                .linkedFramework("InputMethodKit"),
+                .linkedFramework("OSLog"),
+                .linkedFramework("Security"),
+                .linkedFramework("SwiftUI"),
+                .unsafeFlags([
+                    "-Xlinker", "-weak_framework",
+                    "-Xlinker", "Translation",
+                ]),
+                .unsafeFlags([
+                    "-L", "Vendor/librime/lib",
+                    "-lrime",
+                    "-Xlinker", "-rpath",
+                    "-Xlinker", "@loader_path/../Frameworks",
+                ]),
+            ]
+        ),
+        .executableTarget(
+            name: "AIIMERimeSmokeTest",
+            dependencies: ["AIIMEBridge"],
+            linkerSettings: [
+                .unsafeFlags([
+                    "-L", "Vendor/librime/lib",
+                    "-lrime",
+                    "-Xlinker", "-rpath",
+                    "-Xlinker", "@loader_path/../Frameworks",
+                ]),
+            ]
+        ),
+        .testTarget(
+            name: "AIIMEDiagnosticsTests",
+            dependencies: ["AIIMEDiagnostics"]
+        ),
+        .testTarget(
+            name: "AIIMEAITests",
+            dependencies: ["AIIMEAI"]
+        ),
+    ]
+)

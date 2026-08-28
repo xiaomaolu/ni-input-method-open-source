@@ -1,0 +1,167 @@
+# Ni输入法
+
+Ni输入法 is a lightweight, native macOS input method. Version 0.3.11 integrates
+librime with a compact Simplified Chinese pinyin dictionary, selectable fuzzy
+pinyin, local user-frequency learning, Chinese punctuation, full-width symbols,
+and pinyin-matched Emoji. It
+displays a native candidate window near the insertion point and adds opt-in AI
+candidate reference plus layered Chinese-English translation.
+
+The existing `com.bluuemp.inputmethod.aiime` bundle and input-source IDs stay
+unchanged so an update is recognized as the same installed input method rather
+than creating a duplicate entry.
+
+## Build and install
+
+```sh
+./script/build_and_run.sh --verify
+```
+
+The script tests and builds the executable in a temporary `.build` staging
+directory, signs it
+with the first available Apple Development identity (or ad-hoc signing as a
+fallback), installs it in the current user's `Library/Input Methods` directory,
+removes the staging copy, registers the single installed bundle, launches it,
+and verifies the process and bundle. It refuses a development install while a
+package-installed copy exists in `/Library/Input Methods`, because macOS can
+corrupt the input-source registration when the same IDs exist at two paths.
+
+After the first installation, add Ni输入法 in System Settings under Keyboard,
+Text Input, Edit, Simplified Chinese. Select Ni输入法 and type in TextEdit or Notes.
+Type `nihao` and press Space to commit `你好`. The current build shows the
+pinyin composition inline and a configurable native candidate window near the
+cursor.
+
+macOS caches input-method registration and icons per login session. A clean,
+first installation asks for one logout. Normal updates restart and re-register
+Ni输入法 in place and do not force a logout; use a manual logout only when macOS
+keeps a stale registration or icon despite that refresh.
+
+To watch those events:
+
+```sh
+./script/build_and_run.sh --telemetry
+```
+
+The Codex Run action invokes the same script without arguments. Other supported
+modes are `--debug`, `--logs`, and `--telemetry`.
+
+## Installer image
+
+Create the local release image with:
+
+```sh
+./script/package_release.sh
+```
+
+This produces `dist/Ni输入法-0.3.11.dmg`, containing a package that installs Ni输入法
+in `/Library/Input Methods`. The app and DMG are Developer ID signed with the
+identity available on this development Mac. The package is not distribution
+ready yet because a Developer ID Installer identity and notarization credentials
+are not configured. Installer requests logout only for a clean installation;
+updates rely on the post-install refresh and restart the canonical AIIME bundle.
+Packaging does not reinstall the installed input method, and all temporary
+`.app` payload/inspection copies are removed when the package finishes.
+
+## Current milestone
+
+M5 keeps librime as the default local input path and enriches ordinary
+candidates with bilingual comments as soon as they appear. Selection memory,
+the curated phrase dictionary, a compact 40,000-entry offline glossary, and the
+persistent translation cache are synchronous. Any visible candidate still
+missing a comment is enriched by an installed macOS offline language model.
+Optional AI translation sends all remaining misses from the visible page in one
+batch request, caches successes, and temporarily suppresses failed lookups.
+Chinese and English candidates can be translated in the same page. Every
+keystroke cancels stale work, so a late result cannot be attached to a newer
+composition or reorder the page.
+
+When automatic AI candidate is enabled, a debounced request generates one
+candidate and inserts it in the fixed second position.
+It carries the small Ni logo, shows request state in the candidate header, and
+uses both memory and a small persistent local response cache. AI candidate work
+has priority over optional network translation, so two requests do not compete
+for the same provider. The position is no longer a preference: old saved values
+are migrated automatically, and Rime's original first candidate always remains
+first. A matching later local candidate moves into the AI slot while
+retaining Rime learning; a match with the first candidate is displayed as a
+separate badged AI reference in second place. Tab can explicitly refresh that
+reference; it is not required for ordinary use or translation.
+
+AI and recognized-English candidates now have a separate local-only learning
+layer. After the same candidate is selected twice for the same normalized
+composition, it can reappear immediately without a network request. The first
+Rime candidate remains protected, and a later matching Rime candidate is
+promoted without losing Rime's own selection learning. This data is stored in
+`LocalCandidateMemory.json` alongside the other Ni user data.
+Shift+Tab is retained only as an optional way to expand translation alternatives
+for the highlighted candidate.
+
+Horizontal candidates use a compact stacked layout: the candidate text stays
+on top and its smaller translation appears directly underneath. Longer English
+phrases wrap downward within a narrow column instead of widening the whole
+window. Each top candidate group and its translation are centered on the same
+column; two enabled meanings occupy separate lines. Dictionary metadata such
+as surnames, variant forms, and regional pronunciations is deprioritized, while
+long annotations are shortened only for display without changing the cached
+translation.
+
+The remaining local-quality phases are specified in
+[`docs/LOCAL_LEXICON_MEMORY_ROADMAP.md`](docs/LOCAL_LEXICON_MEMORY_ROADMAP.md):
+modernized layered dictionaries, corpus-derived weights, richer context-aware
+memory scoring, and user-visible import/export/forget controls.
+
+The bundled Rime table also removes obsolete one-letter `m` dialect entries.
+Without that correction, an incomplete `weishenm` could be composed as the
+unnatural `为什呒`; the clean-engine smoke test now requires `为什么` first.
+
+Ni's compact local overlay fixes high-confidence gaps such as `fudimo` →
+`伏地魔` and adds common input-method, AI, privacy, installation, and appearance
+phrases. The new “拼音与词库” settings page provides three real Rime schemes:
+“精确拼音” accepts standard spelling only, “常用容错” (the default) accepts
+conservative fuzzy initials/finals plus several adjacent-key mistakes, and
+“宽松模糊” additionally accepts `n/l`, `f/h`, and broader nasal-final confusion.
+The selected scheme takes effect on the next composition without reinstalling
+or restarting the input method.
+
+Every build now runs a clean-engine, 100-case candidate regression corpus. It
+checks daily expressions, Ni product vocabulary, technical terms, proper nouns,
+and common fuzzy spellings against explicit top-1/top-3 expectations. The smoke
+suite also switches among all three schemas to ensure their fuzzy boundaries do
+not silently collapse into one shared Rime prism.
+
+English-looking text inside a pinyin composition is recognized locally: spaces
+and pinyin separators are normalized (`ni'ce` and `ni ce` become `nice`), then
+the bundled bilingual dictionary and the macOS spell checker validate it. The
+English word appears in the second candidate position with a Chinese meaning
+when available, and selecting it commits only the English word. This
+recognition never uses the network.
+
+Rime records selected local candidates in its user database. Press Shift+Space
+to toggle half/full-width symbols; pinyin such as `xiaolian`, `zan`, `duigou`,
+and `jiantou` matches common Emoji or symbols. Optional quick send lets a single
+Return commit the highlighted candidate and pass that same Return to the current
+app; no synthetic key event or Accessibility permission is used. The release
+build runs smoke diagnostics for pinyin, paging, Emoji, punctuation, user data,
+clipboard passthrough, and quick send before packaging.
+
+Candidate appearance supports independent accent, fill, and border colors plus
+opacity. macOS 26 and later use native Liquid Glass (`NSGlassEffectView`) with
+the chosen fill color applied as a tint; earlier systems keep the custom
+translucent AppKit surface.
+
+The settings window uses a fixed native sidebar and a pinned page header rather
+than `NavigationSplitView`'s injected toolbar. This prevents page titles from
+sliding underneath the macOS title bar. Narrow windows use vertically stacked
+pinyin-mode cards, while longer descriptions wrap instead of clipping controls.
+
+The compact local glossary is derived from CC-CEDICT published by MDBG and is
+distributed under CC BY-SA 4.0. Attribution and snapshot metadata are bundled
+in `resources/CC-CEDICT-NOTICE.txt` and the glossary header.
+
+## Versioning
+
+Patch releases use the full `1...99` range within a minor line (for example,
+`0.3.3` through `0.3.99`). The minor number changes only for a meaningful
+milestone, while `CFBundleVersion` increments independently for every release
+build.

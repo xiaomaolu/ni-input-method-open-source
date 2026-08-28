@@ -1,0 +1,71 @@
+#!/bin/sh
+
+APP="/Library/Input Methods/AIIME.app"
+AIIME_EXECUTABLE="$APP/Contents/MacOS/AIIME"
+BUNDLE_IDENTIFIER="com.bluuemp.inputmethod.aiime"
+LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+console_user=$(/usr/bin/stat -f '%Su' /dev/console 2>/dev/null || true)
+console_uid=$(/usr/bin/id -u "$console_user" 2>/dev/null || true)
+
+case "$console_uid" in
+    ''|*[!0-9]*) exit 0 ;;
+esac
+[ "$console_uid" -ge 501 ] || exit 0
+[ -x "$AIIME_EXECUTABLE" ] || exit 1
+
+installed_identifier=$(/usr/libexec/PlistBuddy \
+    -c 'Print :CFBundleIdentifier' \
+    "$APP/Contents/Info.plist" 2>/dev/null || true)
+[ "$installed_identifier" = "$BUNDLE_IDENTIFIER" ] || exit 1
+
+run_as_console_user() {
+    /bin/launchctl asuser "$console_uid" \
+        /usr/bin/sudo -u "$console_user" "$@"
+}
+
+registered_aiime_paths() {
+    run_as_console_user "$LSREGISTER" -dump 2>/dev/null | /usr/bin/awk \
+        -v target_identifier="$BUNDLE_IDENTIFIER" '
+        /^path:[[:space:]]+/ {
+            path = $0
+            sub(/^path:[[:space:]]+/, "", path)
+            sub(/[[:space:]]+\(0x[[:xdigit:]]+\)$/, "", path)
+        }
+        /^identifier:[[:space:]]+/ {
+            identifier = $0
+            sub(/^identifier:[[:space:]]+/, "", identifier)
+            if (identifier == target_identifier && path ~ /^\//) {
+                print path
+            }
+        }
+    '
+}
+
+# Installer, package inspectors, and old development builds can leave several
+# LaunchServices records with the same identifier. IMK may then select a
+# launch-disabled temporary or Trash copy instead of the installed bundle.
+# Remove every noncanonical record before publishing the installed one.
+registered_aiime_paths | while IFS= read -r registered_path; do
+    [ "$registered_path" = "$APP" ] && continue
+    run_as_console_user "$LSREGISTER" -u "$registered_path" \
+        >/dev/null 2>&1 || true
+done
+
+# Ensure the next input session cannot keep using an older mapped executable.
+/usr/bin/pkill -x AIIME >/dev/null 2>&1 || true
+
+run_as_console_user "$LSREGISTER" -u "$APP" >/dev/null 2>&1 || true
+run_as_console_user "$LSREGISTER" -f "$APP"
+run_as_console_user "$AIIME_EXECUTABLE" --install-input-source
+run_as_console_user "$AIIME_EXECUTABLE" --diagnose-engine
+run_as_console_user "$AIIME_EXECUTABLE" --diagnose-session
+
+# Refresh both the launcher and menu caches, then start the canonical bundle so
+# the IMK endpoint is already available when the user switches to AIIME.
+/bin/launchctl kickstart -k \
+    "gui/$console_uid/com.apple.imklaunchagent" >/dev/null 2>&1 || true
+/bin/launchctl kickstart -k \
+    "gui/$console_uid/com.apple.TextInputMenuAgent" >/dev/null 2>&1 || true
+run_as_console_user /usr/bin/open -g -j "$APP" >/dev/null 2>&1 || true
+
+exit 0

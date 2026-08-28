@@ -1,0 +1,187 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+APP_NAME="AIIME"
+DISPLAY_NAME="Ni输入法"
+PACKAGE_IDENTIFIER="com.bluuemp.inputmethod.aiime.pkg"
+PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+VERSION="$(plutil -extract CFBundleShortVersionString raw \
+    "$PROJECT_ROOT/resources/AIIME-Info.plist")"
+RELEASE_ROOT="$PROJECT_ROOT/dist/release"
+WORK_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/aiime-release.XXXXXX")"
+STAGE_ROOT="$WORK_ROOT/stage"
+PAYLOAD_ROOT="$WORK_ROOT/payload"
+DMG_SOURCE="$WORK_ROOT/dmg"
+COMPONENT_PACKAGE_PATH="$WORK_ROOT/$APP_NAME-component.pkg"
+PACKAGE_PATH="$RELEASE_ROOT/安装 $DISPLAY_NAME.pkg"
+DMG_PATH="$PROJECT_ROOT/dist/$DISPLAY_NAME-$VERSION.dmg"
+PACKAGE_EXPANSION="$WORK_ROOT/package-inspection"
+PRODUCT_EXPANSION="$WORK_ROOT/product-inspection"
+DISTRIBUTION_PATH="$WORK_ROOT/Distribution.xml"
+STAGED_APP="$STAGE_ROOT/$APP_NAME.app"
+LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+
+unregister_release_work_copies() {
+    while IFS= read -r staged_copy; do
+        "$LSREGISTER" -u "$staged_copy" >/dev/null 2>&1 || true
+    done < <(find "$WORK_ROOT" -type d -name "$APP_NAME.app" -prune -print 2>/dev/null)
+}
+
+cleanup_release_work() {
+    unregister_release_work_copies
+    rm -rf "$WORK_ROOT"
+}
+trap cleanup_release_work EXIT
+
+developer_id_identity="$(security find-identity -v -p codesigning 2>/dev/null \
+    | awk -F '"' '/Developer ID Application:/ { print $2; exit }')"
+
+if [[ -z "$developer_id_identity" ]]; then
+    echo "A Developer ID Application signing identity is required." >&2
+    exit 1
+fi
+
+AIIME_BUILD_CONFIGURATION=release \
+AIIME_SIGNING_IDENTITY="$developer_id_identity" \
+AIIME_STAGE_ROOT="$STAGE_ROOT" \
+    "$PROJECT_ROOT/script/build_and_run.sh" --stage-only
+unregister_release_work_copies
+
+# Older build scripts left discoverable app bundles under dist/. Unregister
+# those generated copies before removing them so LaunchServices cannot retain a
+# second path for the same TIS identity.
+while IFS= read -r old_staged_copy; do
+    "$LSREGISTER" -u "$old_staged_copy" >/dev/null 2>&1 || true
+done < <(find "$RELEASE_ROOT" "$PROJECT_ROOT/dist/$APP_NAME.app" \
+    -type d -name "$APP_NAME.app" -prune -print 2>/dev/null)
+
+rm -rf "$RELEASE_ROOT"
+rm -rf "$PROJECT_ROOT/dist/$APP_NAME.app"
+mkdir -p "$RELEASE_ROOT" "$PAYLOAD_ROOT/Library/Input Methods" "$DMG_SOURCE"
+
+# Build a complete destination-root payload. The explicit component policy
+# disables Installer's bundle-ID-based relocation, which otherwise places a
+# migrated input method under AIIME.localized/AIIME.app where TIS cannot see it.
+ditto --norsrc "$STAGED_APP" \
+    "$PAYLOAD_ROOT/Library/Input Methods/$APP_NAME.app"
+unregister_release_work_copies
+
+pkgbuild \
+    --root "$PAYLOAD_ROOT" \
+    --component-plist "$PROJECT_ROOT/resources/AIIME-component.plist" \
+    --install-location "/" \
+    --scripts "$PROJECT_ROOT/resources/installer-scripts" \
+    --identifier "$PACKAGE_IDENTIFIER" \
+    --version "$VERSION" \
+    "$COMPONENT_PACKAGE_PATH"
+
+# Refuse to publish a package unless its expanded payload and Installer
+# metadata both point to the one valid system input-method location.
+pkgutil --expand-full "$COMPONENT_PACKAGE_PATH" "$PACKAGE_EXPANSION"
+PACKAGE_INFO="$PACKAGE_EXPANSION/PackageInfo"
+EXPECTED_PAYLOAD="$PACKAGE_EXPANSION/Payload/Library/Input Methods/$APP_NAME.app"
+
+# Merely expanding or inspecting an app bundle can make LaunchServices index
+# the temporary payload. Remove that record immediately; otherwise IMK can
+# later resolve this bundle identifier to a launch-disabled temp path.
+"$LSREGISTER" -u "$EXPECTED_PAYLOAD" >/dev/null 2>&1 || true
+
+grep -Fq 'install-location="/"' "$PACKAGE_INFO"
+grep -Fq 'path="./Library/Input Methods/AIIME.app"' "$PACKAGE_INFO"
+if ! grep -Fq '<strict-identifier/>' "$PACKAGE_INFO"; then
+    echo "Package verification failed: strict bundle-ID matching is enabled." >&2
+    exit 1
+fi
+if find "$PACKAGE_EXPANSION/Payload" -type d -name '*.localized' | grep -q .; then
+    echo "Package verification failed: payload contains a relocated directory." >&2
+    exit 1
+fi
+test -x "$EXPECTED_PAYLOAD/Contents/MacOS/$APP_NAME"
+test -f "$EXPECTED_PAYLOAD/Contents/Resources/Assets.car"
+test -f "$EXPECTED_PAYLOAD/Contents/Resources/AIIMEAppIcon.icns"
+test -f "$EXPECTED_PAYLOAD/Contents/Resources/AIIMEInputLogo.pdf"
+test -f "$EXPECTED_PAYLOAD/Contents/Resources/LocalTranslationGlossary.tsv"
+test -f "$EXPECTED_PAYLOAD/Contents/Resources/CC-CEDICT-NOTICE.txt"
+test -f "$EXPECTED_PAYLOAD/Contents/Resources/RimeData/candidate_regression.tsv"
+test -f "$EXPECTED_PAYLOAD/Contents/Resources/RimeData/aiime_pinyin_precise.schema.yaml"
+test -f "$EXPECTED_PAYLOAD/Contents/Resources/RimeData/aiime_pinyin_broad.schema.yaml"
+test -f "$EXPECTED_PAYLOAD/Contents/Resources/en.lproj/InfoPlist.strings"
+test -f "$EXPECTED_PAYLOAD/Contents/Resources/zh-Hans.lproj/InfoPlist.strings"
+test ! -e "$EXPECTED_PAYLOAD/Contents/Resources/InfoPlist.strings"
+[[ "$(plutil -extract CFBundleIconName raw \
+    "$EXPECTED_PAYLOAD/Contents/Info.plist")" == "AIIMEAppIcon" ]]
+[[ "$(plutil -extract CFBundleDisplayName raw \
+    "$EXPECTED_PAYLOAD/Contents/Info.plist")" == "$DISPLAY_NAME" ]]
+[[ "$(plutil -extract LSHasLocalizedDisplayName raw \
+    "$EXPECTED_PAYLOAD/Contents/Info.plist")" == "true" ]]
+[[ "$(plutil -extract LSBackgroundOnly raw \
+    "$EXPECTED_PAYLOAD/Contents/Info.plist")" == "true" ]]
+[[ "$(plutil -extract CFBundleDevelopmentRegion raw \
+    "$EXPECTED_PAYLOAD/Contents/Info.plist")" == "zh-Hans" ]]
+[[ "$(/usr/libexec/PlistBuddy \
+    -c 'Print :com.bluuemp.inputmethod.aiime.pinyin' \
+    "$EXPECTED_PAYLOAD/Contents/Resources/zh-Hans.lproj/InfoPlist.strings")" \
+    == "$DISPLAY_NAME" ]]
+/usr/bin/xcrun assetutil --info \
+    "$EXPECTED_PAYLOAD/Contents/Resources/Assets.car" \
+    | grep -Fq '"Name" : "AIIMEAppIcon"'
+codesign --verify --deep --strict "$EXPECTED_PAYLOAD"
+"$EXPECTED_PAYLOAD/Contents/MacOS/$APP_NAME" --diagnose-engine
+"$EXPECTED_PAYLOAD/Contents/MacOS/$APP_NAME" --diagnose-session
+"$EXPECTED_PAYLOAD/Contents/MacOS/$APP_NAME" --diagnose-settings
+BINARY_STRINGS="$WORK_ROOT/$APP_NAME-binary.strings"
+strings "$EXPECTED_PAYLOAD/Contents/MacOS/$APP_NAME" > "$BINARY_STRINGS"
+grep -Fq 'handleEvent:client:' "$BINARY_STRINGS"
+grep -Fq 'inputText:key:modifiers:client:' "$BINARY_STRINGS"
+grep -Fq 'inputText:client:' "$BINARY_STRINGS"
+grep -Fq 'didCommandBySelector:client:' "$BINARY_STRINGS"
+grep -Fq 'AIIMEInputSession' "$BINARY_STRINGS"
+echo "Verified package destination: /Library/Input Methods/$APP_NAME.app"
+
+"$LSREGISTER" -u "$EXPECTED_PAYLOAD" >/dev/null 2>&1 || true
+rm -rf "$PACKAGE_EXPANSION"
+unregister_release_work_copies
+
+# A brand-new InputMethodKit registration needs a new login session. An update
+# can be reloaded by postinstall, so the distribution only requests logout for
+# Installer's clean-install action.
+sed "s/__VERSION__/$VERSION/g" \
+    "$PROJECT_ROOT/resources/AIIME-Distribution.xml" \
+    > "$DISTRIBUTION_PATH"
+productbuild \
+    --distribution "$DISTRIBUTION_PATH" \
+    --package-path "$WORK_ROOT" \
+    "$PACKAGE_PATH"
+
+# Verify the user-visible product package retains the conditional logout action
+# and embeds the already-verified component package.
+pkgutil --expand "$PACKAGE_PATH" "$PRODUCT_EXPANSION"
+grep -Fq 'onConclusionScript=' \
+    "$PRODUCT_EXPANSION/Distribution"
+grep -Fq "packageUpgradeAction == 'clean'" \
+    "$PRODUCT_EXPANSION/Distribution"
+grep -Fq "'RequireLogout' : 'None'" \
+    "$PRODUCT_EXPANSION/Distribution"
+test -d "$PRODUCT_EXPANSION/$APP_NAME-component.pkg"
+rm -rf "$PRODUCT_EXPANSION"
+
+cp "$PACKAGE_PATH" "$DMG_SOURCE/"
+cp "$PROJECT_ROOT/resources/DMG-README.txt" \
+    "$DMG_SOURCE/安装说明.txt"
+
+rm -f "$DMG_PATH"
+hdiutil create \
+    -volname "$DISPLAY_NAME $VERSION" \
+    -srcfolder "$DMG_SOURCE" \
+    -format UDZO \
+    -ov \
+    "$DMG_PATH"
+
+codesign --force --sign "$developer_id_identity" --timestamp "$DMG_PATH"
+codesign --verify --verbose=2 "$DMG_PATH"
+hdiutil verify "$DMG_PATH"
+unregister_release_work_copies
+
+echo "Release image created at: $DMG_PATH"
+echo "Note: the app and DMG are Developer ID signed; the pkg is unsigned because"
+echo "no Developer ID Installer identity is installed. Notarization is not complete."

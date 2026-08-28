@@ -1,0 +1,391 @@
+import AIIMEAI
+import Foundation
+
+enum CandidateLayout: String, CaseIterable, Identifiable {
+    case horizontal
+    case vertical
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .horizontal: "横向"
+        case .vertical: "纵向"
+        }
+    }
+}
+
+enum CandidateAppearance: String, CaseIterable, Identifiable {
+    case system
+    case light
+    case dark
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .system: "跟随系统"
+        case .light: "浅色"
+        case .dark: "深色"
+        }
+    }
+}
+
+enum CandidateColorDefaults {
+    static let accentHex = "#0A84FF"
+    static let fillHex = "#F5F5F7"
+    static let borderHex = "#8E8E93"
+}
+
+enum PagingShortcut: String, CaseIterable, Identifiable {
+    case minus = "-"
+    case equal = "="
+    case leftBracket = "["
+    case rightBracket = "]"
+
+    var id: String { rawValue }
+    var title: String { rawValue }
+
+    static let previousOptions: [PagingShortcut] = [.minus, .leftBracket]
+    static let nextOptions: [PagingShortcut] = [.equal, .rightBracket]
+}
+
+enum PinyinFuzzyMode: String, CaseIterable, Identifiable {
+    case precise
+    case balanced
+    case broad
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .precise: "精确拼音"
+        case .balanced: "常用容错"
+        case .broad: "宽松模糊"
+        }
+    }
+
+    var summary: String {
+        switch self {
+        case .precise:
+            "只接受标准拼音，候选最干净。"
+        case .balanced:
+            "兼容 z/zh、c/ch、s/sh、en/eng、in/ing 和常见错序。"
+        case .broad:
+            "额外兼容 n/l、f/h、an/ang 等易混读音，候选会更多。"
+        }
+    }
+
+    var schemaIdentifier: String {
+        switch self {
+        case .precise: "aiime_pinyin_precise"
+        case .balanced: "aiime_pinyin"
+        case .broad: "aiime_pinyin_broad"
+        }
+    }
+}
+
+enum AIProvider: String, CaseIterable, Identifiable {
+    case openAICompatible
+    case ollama
+    case custom
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .openAICompatible: "OpenAI 兼容接口"
+        case .ollama: "Ollama（本机）"
+        case .custom: "自定义 OpenAI 兼容接口"
+        }
+    }
+
+    var requiresAPIKey: Bool {
+        self != .ollama
+    }
+}
+
+enum AIContextScope: String, CaseIterable, Identifiable {
+    case composition
+    case currentSentence
+    case none
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .composition: "当前拼音与本地候选"
+        case .currentSentence: "当前句子（开发中）"
+        case .none: "仅当前拼音"
+        }
+    }
+
+    static let availableCases: [AIContextScope] = [.composition, .none]
+}
+
+struct CandidatePreferencesSnapshot {
+    let count: Int
+    let fontSize: CGFloat
+    let layout: CandidateLayout
+    let appearance: CandidateAppearance
+    let showPreedit: Bool
+    let showNumbers: Bool
+    let panelOpacity: CGFloat
+    let accentUsesSystem: Bool
+    let accentColorHex: String
+    let fillUsesSystem: Bool
+    let fillColorHex: String
+    let borderUsesSystem: Bool
+    let borderColorHex: String
+    let translationMeaningCount: Int
+    let previousPageKey: String
+    let nextPageKey: String
+
+    init(
+        count: Int,
+        fontSize: CGFloat,
+        layout: CandidateLayout,
+        appearance: CandidateAppearance,
+        showPreedit: Bool,
+        showNumbers: Bool,
+        panelOpacity: CGFloat,
+        accentUsesSystem: Bool = true,
+        accentColorHex: String = CandidateColorDefaults.accentHex,
+        fillUsesSystem: Bool = true,
+        fillColorHex: String = CandidateColorDefaults.fillHex,
+        borderUsesSystem: Bool = true,
+        borderColorHex: String = CandidateColorDefaults.borderHex,
+        previousPageKey: String,
+        nextPageKey: String,
+        translationMeaningCount: Int = 1
+    ) {
+        self.count = count
+        self.fontSize = fontSize
+        self.layout = layout
+        self.appearance = appearance
+        self.showPreedit = showPreedit
+        self.showNumbers = showNumbers
+        self.panelOpacity = panelOpacity
+        self.accentUsesSystem = accentUsesSystem
+        self.accentColorHex = accentColorHex
+        self.fillUsesSystem = fillUsesSystem
+        self.fillColorHex = fillColorHex
+        self.borderUsesSystem = borderUsesSystem
+        self.borderColorHex = borderColorHex
+        self.translationMeaningCount = min(max(translationMeaningCount, 1), 2)
+        self.previousPageKey = previousPageKey
+        self.nextPageKey = nextPageKey
+    }
+}
+
+struct AIPreferencesSnapshot {
+    let allowed: Bool
+    let candidateReferenceEnabled: Bool
+    let candidatePosition: Int
+    let translationEnabled: Bool
+    let systemTranslationEnabled: Bool
+    let automaticTranslationNetworkEnabled: Bool
+    let provider: AIProvider
+    let endpoint: String
+    let model: String
+    let contextScope: AIContextScope
+    let confirmBeforeSending: Bool
+}
+
+struct PinyinPreferencesSnapshot {
+    let fuzzyMode: PinyinFuzzyMode
+}
+
+enum AIIMEPreferences {
+    enum Key {
+        static let candidateCount = "candidate.count"
+        static let candidateFontSize = "candidate.fontSize"
+        static let candidateLayout = "candidate.layout"
+        static let candidateAppearance = "candidate.appearance"
+        static let candidateShowPreedit = "candidate.showPreedit"
+        static let candidateShowNumbers = "candidate.showNumbers"
+        static let candidatePanelOpacity = "candidate.panelOpacity"
+        static let candidateAccentUsesSystem = "candidate.accentUsesSystem"
+        static let candidateAccentColorHex = "candidate.accentColorHex"
+        static let candidateFillUsesSystem = "candidate.fillUsesSystem"
+        static let candidateFillColorHex = "candidate.fillColorHex"
+        static let candidateBorderUsesSystem = "candidate.borderUsesSystem"
+        static let candidateBorderColorHex = "candidate.borderColorHex"
+        static let candidateTranslationMeaningCount =
+            "candidate.translationMeaningCount"
+        static let previousPageKey = "shortcut.previousPage"
+        static let nextPageKey = "shortcut.nextPage"
+        static let quickSendEnabled = "shortcut.quickSendEnabled"
+        static let pinyinFuzzyMode = "pinyin.fuzzyMode"
+        static let aiAllowed = "ai.allowed"
+        static let aiProvider = "ai.provider"
+        static let aiEndpoint = "ai.endpoint"
+        static let aiModel = "ai.model"
+        static let aiContextScope = "ai.contextScope"
+        static let aiConfirmBeforeSending = "ai.confirmBeforeSending"
+        // Keep the original storage key so 0.3.6 preferences migrate in place.
+        static let aiCandidateReferenceEnabled = "ai.candidateCompletionEnabled"
+        static let aiCandidatePosition = "ai.candidatePosition"
+        static let aiTranslationEnabled = "ai.translationEnabled"
+        static let aiSystemTranslationEnabled = "ai.systemTranslationEnabled"
+        static let aiAutomaticTranslationNetworkEnabled =
+            "ai.automaticTranslationNetworkEnabled"
+    }
+
+    static let applicationSupportURL = FileManager.default
+        .homeDirectoryForCurrentUser
+        .appendingPathComponent(
+            "Library/Application Support/AIIME",
+            isDirectory: true
+        )
+    static let userDataURL = applicationSupportURL
+    static let rimeUserDataURL = applicationSupportURL
+        .appendingPathComponent("Rime", isDirectory: true)
+    static let translationMemoryURL = applicationSupportURL
+        .appendingPathComponent("TranslationMemory.json")
+    static let translationCacheURL = applicationSupportURL
+        .appendingPathComponent("TranslationCache.json")
+    static let aiCandidateCacheURL = applicationSupportURL
+        .appendingPathComponent("AICandidateCache.json")
+    static let localCandidateMemoryURL = applicationSupportURL
+        .appendingPathComponent("LocalCandidateMemory.json")
+
+    static func registerDefaults() {
+        let defaults = UserDefaults.standard
+        defaults.register(defaults: [
+            Key.candidateCount: 5,
+            Key.candidateFontSize: 16.0,
+            Key.candidateLayout: CandidateLayout.horizontal.rawValue,
+            Key.candidateAppearance: CandidateAppearance.system.rawValue,
+            Key.candidateShowPreedit: true,
+            Key.candidateShowNumbers: true,
+            Key.candidatePanelOpacity: 0.92,
+            Key.candidateAccentUsesSystem: true,
+            Key.candidateAccentColorHex: CandidateColorDefaults.accentHex,
+            Key.candidateFillUsesSystem: true,
+            Key.candidateFillColorHex: CandidateColorDefaults.fillHex,
+            Key.candidateBorderUsesSystem: true,
+            Key.candidateBorderColorHex: CandidateColorDefaults.borderHex,
+            Key.candidateTranslationMeaningCount: 1,
+            Key.previousPageKey: PagingShortcut.minus.rawValue,
+            Key.nextPageKey: PagingShortcut.equal.rawValue,
+            Key.quickSendEnabled: false,
+            Key.pinyinFuzzyMode: PinyinFuzzyMode.balanced.rawValue,
+            Key.aiAllowed: false,
+            Key.aiProvider: AIProvider.openAICompatible.rawValue,
+            Key.aiEndpoint: "https://api.openai.com/v1",
+            Key.aiModel: "",
+            Key.aiContextScope: AIContextScope.composition.rawValue,
+            Key.aiConfirmBeforeSending: true,
+            Key.aiCandidateReferenceEnabled: true,
+            Key.aiCandidatePosition: 2,
+            Key.aiTranslationEnabled: true,
+            Key.aiSystemTranslationEnabled: true,
+            Key.aiAutomaticTranslationNetworkEnabled: false,
+        ])
+        // 0.3.11 and earlier exposed this as a picker. Migrate every persisted
+        // value so stale settings can never place the AI reference in slot 1.
+        if defaults.integer(forKey: Key.aiCandidatePosition)
+            != AICandidatePlacementPolicy.fixedPosition
+        {
+            defaults.set(
+                AICandidatePlacementPolicy.fixedPosition,
+                forKey: Key.aiCandidatePosition
+            )
+        }
+    }
+
+    static var candidateSnapshot: CandidatePreferencesSnapshot {
+        let defaults = UserDefaults.standard
+        return CandidatePreferencesSnapshot(
+            count: min(max(defaults.integer(forKey: Key.candidateCount), 3), 9),
+            fontSize: min(
+                max(defaults.double(forKey: Key.candidateFontSize), 13),
+                24
+            ),
+            layout: CandidateLayout(
+                rawValue: defaults.string(forKey: Key.candidateLayout) ?? ""
+            ) ?? .horizontal,
+            appearance: CandidateAppearance(
+                rawValue: defaults.string(forKey: Key.candidateAppearance) ?? ""
+            ) ?? .system,
+            showPreedit: defaults.bool(forKey: Key.candidateShowPreedit),
+            showNumbers: defaults.bool(forKey: Key.candidateShowNumbers),
+            panelOpacity: min(
+                max(defaults.double(forKey: Key.candidatePanelOpacity), 0.55),
+                1
+            ),
+            accentUsesSystem: defaults.bool(
+                forKey: Key.candidateAccentUsesSystem
+            ),
+            accentColorHex: defaults.string(
+                forKey: Key.candidateAccentColorHex
+            ) ?? CandidateColorDefaults.accentHex,
+            fillUsesSystem: defaults.bool(
+                forKey: Key.candidateFillUsesSystem
+            ),
+            fillColorHex: defaults.string(
+                forKey: Key.candidateFillColorHex
+            ) ?? CandidateColorDefaults.fillHex,
+            borderUsesSystem: defaults.bool(
+                forKey: Key.candidateBorderUsesSystem
+            ),
+            borderColorHex: defaults.string(
+                forKey: Key.candidateBorderColorHex
+            ) ?? CandidateColorDefaults.borderHex,
+            previousPageKey: defaults.string(forKey: Key.previousPageKey)
+                ?? PagingShortcut.minus.rawValue,
+            nextPageKey: defaults.string(forKey: Key.nextPageKey)
+                ?? PagingShortcut.equal.rawValue,
+            translationMeaningCount: min(
+                max(
+                    defaults.integer(
+                        forKey: Key.candidateTranslationMeaningCount
+                    ),
+                    1
+                ),
+                2
+            )
+        )
+    }
+
+    static var quickSendEnabled: Bool {
+        UserDefaults.standard.bool(forKey: Key.quickSendEnabled)
+    }
+
+    static var pinyinSnapshot: PinyinPreferencesSnapshot {
+        let rawValue = UserDefaults.standard.string(
+            forKey: Key.pinyinFuzzyMode
+        ) ?? ""
+        return PinyinPreferencesSnapshot(
+            fuzzyMode: PinyinFuzzyMode(rawValue: rawValue) ?? .balanced
+        )
+    }
+
+    static var aiSnapshot: AIPreferencesSnapshot {
+        let defaults = UserDefaults.standard
+        return AIPreferencesSnapshot(
+            allowed: defaults.bool(forKey: Key.aiAllowed),
+            candidateReferenceEnabled: defaults.bool(
+                forKey: Key.aiCandidateReferenceEnabled
+            ),
+            candidatePosition: AICandidatePlacementPolicy.fixedPosition,
+            translationEnabled: defaults.bool(
+                forKey: Key.aiTranslationEnabled
+            ),
+            systemTranslationEnabled: defaults.bool(
+                forKey: Key.aiSystemTranslationEnabled
+            ),
+            automaticTranslationNetworkEnabled: defaults.bool(
+                forKey: Key.aiAutomaticTranslationNetworkEnabled
+            ),
+            provider: AIProvider(
+                rawValue: defaults.string(forKey: Key.aiProvider) ?? ""
+            ) ?? .openAICompatible,
+            endpoint: defaults.string(forKey: Key.aiEndpoint) ?? "",
+            model: defaults.string(forKey: Key.aiModel) ?? "",
+            contextScope: AIContextScope(
+                rawValue: defaults.string(forKey: Key.aiContextScope) ?? ""
+            ) ?? .composition,
+            confirmBeforeSending: defaults.bool(
+                forKey: Key.aiConfirmBeforeSending
+            )
+        )
+    }
+}

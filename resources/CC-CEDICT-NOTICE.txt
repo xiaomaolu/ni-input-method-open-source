@@ -1,0 +1,19 @@
+Local candidate glossary attribution
+====================================
+
+LocalTranslationGlossary.tsv is a compact derivative of CC-CEDICT, the
+community-maintained Chinese-English dictionary published by MDBG.
+
+Source: https://www.mdbg.net/chinese/dictionary?page=cc-cedict
+Project: https://cc-cedict.org/wiki/
+License: Creative Commons Attribution-ShareAlike 4.0 International
+License URI: https://creativecommons.org/licenses/by-sa/4.0/
+
+The compact derivative retains only headwords present in Ni输入法's bundled
+Rime dictionary and at most two shortened English glosses per headword. The
+derivative dictionary data is distributed under the same CC BY-SA 4.0 license.
+Ni输入法 source code outside this dictionary data is not covered by that data
+license.
+
+Snapshot metadata is recorded in the header of LocalTranslationGlossary.tsv.
+The reproducible generator is script/generate_local_glossary.swift.

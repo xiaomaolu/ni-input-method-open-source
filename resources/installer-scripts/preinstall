@@ -1,0 +1,49 @@
+#!/bin/sh
+
+# Stop an already-running input method before Installer replaces its binary.
+# Otherwise macOS can keep the old executable mapped while the bundle on disk
+# already reports the new version.
+/usr/bin/pkill -x AIIME >/dev/null 2>&1 || true
+
+LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+console_user=$(/usr/bin/stat -f '%Su' /dev/console 2>/dev/null || true)
+console_uid=$(/usr/bin/id -u "$console_user" 2>/dev/null || true)
+
+unregister_for_console_user() {
+    target_bundle="$1"
+    case "$console_uid" in
+        ''|*[!0-9]*) return ;;
+    esac
+    [ "$console_uid" -ge 501 ] || return
+    /bin/launchctl asuser "$console_uid" \
+        /usr/bin/sudo -u "$console_user" \
+        "$LSREGISTER" -u "$target_bundle" >/dev/null 2>&1 || true
+}
+
+# Unregister both the canonical path being replaced and the two malformed
+# relocation paths created by the old 0.3.0 package. Deleting bundle bytes
+# alone leaves dead LaunchServices records that can keep TIS bound to an old
+# bundle identifier for the rest of the login session.
+unregister_for_console_user "/Library/Input Methods/AIIME.app"
+unregister_for_console_user "/Library/Input Methods/AIIME.localized/AIIME.app"
+unregister_for_console_user "/Library/Input Methods/AIIME-1.localized/AIIME.app"
+
+# Remove only the two malformed containers created by the broken 0.3.0
+# package. Verify the nested app belongs to AIIME before removing anything.
+for container in \
+    "/Library/Input Methods/AIIME.localized" \
+    "/Library/Input Methods/AIIME-1.localized"
+do
+    nested_app="$container/AIIME.app"
+    if [ -f "$nested_app/Contents/Info.plist" ]; then
+        bundle_id=$(/usr/libexec/PlistBuddy \
+            -c 'Print :CFBundleIdentifier' \
+            "$nested_app/Contents/Info.plist" 2>/dev/null || true)
+        case "$bundle_id" in
+            com.bluuemp.inputmethod.aiime|com.bluuemp.inputmethod.aiime.v1)
+                /bin/rm -rf "$container"
+                ;;
+        esac
+    fi
+done
+exit 0

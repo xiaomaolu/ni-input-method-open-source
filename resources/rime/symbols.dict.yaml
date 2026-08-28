@@ -1,0 +1,64 @@
+# Rime dictionary
+# encoding: utf-8
+
+---
+name: symbols
+version: "1.0"
+sort: by_weight
+...
+
+✓	duigou	1000
+✔	duigou	950
+☑	duigou	900
+✗	chahao	1000
+✘	chahao	950
+→	jiantou	1000
+←	jiantou	950
+↑	jiantou	900
+↓	jiantou	850
+↔	jiantou	800
+⇒	jiantou	750
+★	xinghao	1000
+☆	xinghao	950
+●	yuandian	1000
+○	yuandian	950
+•	yuandian	900
+…	shengluehao	1000
+……	shengluehao	950
+—	pozhehao	1000
+——	pozhehao	950
+©	banquan	1000
+®	zhuce	1000
+™	shangbiao	1000
+℃	wendu	1000
+℉	wendu	900
+￥	renminbi	1000
+€	ouyuan	1000
+£	yingbang	1000
+±	zhengfu	1000
+×	chenghao	1000
+÷	chuhao	1000
+≈	yuedengyu	1000
+≠	budengyu	1000
+≤	xiaoyudengyu	1000
+≥	dayudengyu	1000
+∞	wuqiong	1000
+√	genhao	1000
+∑	qiuhe	1000
+π	pai	1000
+α	xila	1000
+β	xila	950
+γ	xila	900
+δ	xila	850
+Ω	xila	800
+♂	nan	1000
+♀	nv	1000
+♪	yinyue	1000
+♫	yinyue	950
+♬	yinyue	900
+☎	dianhua	1000
+✉	youjian	1000
+⌘	minglingjian	1000
+⌥	xuanxiangjian	1000
+⇧	shangdangjian	1000
+⌃	kongzhijian	1000

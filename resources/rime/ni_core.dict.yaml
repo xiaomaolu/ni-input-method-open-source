@@ -1,0 +1,68 @@
+# Ni输入法本地核心短语补充
+# encoding: utf-8
+#
+# 这个小型补充库只收录基础词库缺失或排序明显不自然的常用词，
+# 以便在无网络、AI 未返回时仍然能立即给出稳定候选。
+
+---
+name: ni_core
+version: "0.2"
+sort: by_weight
+...
+
+伏地魔	fu di mo	1000000
+格兰芬多	ge lan fen duo	1000000
+霍格沃茨	huo ge wo ci	1000000
+为什么	wei shen me	1000000
+为什么呢	wei shen me ne	950000
+因为	yin wei	1000000
+因为	ying wei	900000
+因为大	yin wei da	900000
+因为大	ying wei da	850000
+固定利率	gu ding li lv	900000
+固定利率借贷	gu ding li lv jie dai	900000
+人工智能	ren gong zhi neng	900000
+大语言模型	da yu yan mo xing	900000
+输入法	shu ru fa	900000
+候选词	hou xuan ci	900000
+候选窗	hou xuan chuang	900000
+候选窗口	hou xuan chuang kou	900000
+候选排序	hou xuan pai xu	850000
+模糊拼音	mo hu pin yin	900000
+剪贴板	jian tie ban	900000
+快捷发送	kuai jie fa song	900000
+用户词库	yong hu ci ku	850000
+用户词典	yong hu ci dian	850000
+词频学习	ci pin xue xi	850000
+自动翻译	zi dong fan yi	850000
+中英互译	zhong ying hu yi	850000
+本地缓存	ben di huan cun	850000
+离线模式	li xian mo shi	850000
+网络请求	wang luo qing qiu	850000
+响应速度	xiang ying su du	850000
+接口地址	jie kou di zhi	850000
+模型名称	mo xing ming cheng	850000
+系统输入法	xi tong shu ru fa	850000
+系统设置	xi tong she zhi	850000
+安装包	an zhuang bao	850000
+安装完成	an zhuang wan cheng	850000
+软件更新	ruan jian geng xin	850000
+应用程序	ying yong cheng xu	850000
+开发者	kai fa zhe	850000
+用户界面	yong hu jie mian	850000
+用户体验	yong hu ti yan	850000
+数据隐私	shu ju yin si	850000
+半角符号	ban jiao fu hao	850000
+全角符号	quan jiao fu hao	850000
+表情符号	biao qing fu hao	850000
+字体大小	zi ti da xiao	850000
+横向排列	heng xiang pai lie	850000
+纵向排列	zong xiang pai lie	850000
+重点色	zhong dian se	850000
+边框颜色	bian kuang yan se	850000
+透明度	tou ming du	850000
+怎么回事	zen me hui shi	800000
+怎么可能	zen me ke neng	800000
+不太对	bu tai dui	800000
+没问题	mei wen ti	800000
+退出登录	tui chu deng lu	800000

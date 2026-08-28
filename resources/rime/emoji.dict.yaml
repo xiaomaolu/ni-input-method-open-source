@@ -1,0 +1,73 @@
+# Rime dictionary
+# encoding: utf-8
+
+---
+name: emoji
+version: "1.0"
+sort: by_weight
+...
+
+😀	xiaolian	1000
+😊	xiaolian	950
+😃	kaixin	1000
+😄	kaixin	950
+😁	gaoxing	1000
+😂	xiaoku	1000
+🤣	xiaofan	1000
+😍	xihuan	1000
+🥰	xihuan	900
+😘	qinqin	1000
+❤️	ai	1000
+🫩	ai	900
+💔	xinsui	1000
+😎	shuai	1000
+🤔	sikao	1000
+😅	ganga	1000
+😭	ku	1000
+😢	nanguo	1000
+😡	shengqi	1000
+🤯	zhenjing	1000
+😴	shuijiao	1000
+🤢	exin	1000
+🤮	tu	1000
+🤧	ganmao	1000
+🤒	shengbing	1000
+👍	zan	1000
+👎	cai	1000
+👌	haode	1000
+✌️	shengli	1000
+🤞	zhufu	1000
+🙏	xiexie	1000
+👏	guzhang	1000
+💪	jiayou	1000
+🤝	woshou	1000
+👋	zaijian	1000
+🔥	huo	1000
+✨	shanguang	1000
+🎉	qingzhu	1000
+🎂	shengri	1000
+🎁	liwu	1000
+🌹	meigui	1000
+🌞	taiyang	1000
+🌙	yueliang	1000
+⭐	xingxing	1000
+☁️	yun	1000
+🌧️	xiayu	1000
+❄️	xue	1000
+⚡	shandian	1000
+✅	duigou	1000
+❌	chahao	1000
+⚠️	jinggao	1000
+💡	dengpao	1000
+📌	dingwei	1000
+📧	youjian	1000
+📞	dianhua	1000
+🚀	huojian	1000
+🏠	jia	1000
+🐶	gou	1000
+🐱	mao	1000
+🐼	xiongmao	1000
+🍎	pingguo	1000
+☕	kafei	1000
+🍺	pijiu	1000
+🍚	mifan	1000

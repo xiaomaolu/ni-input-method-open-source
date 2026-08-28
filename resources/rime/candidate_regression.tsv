@@ -1,0 +1,112 @@
+# 拼音<TAB>期望候选<TAB>最高名次（1 表示必须首选）
+# 日常高频表达
+nihao	你好	1
+xiexie	谢谢	1
+zaijian	再见	1
+weishenme	为什么	1
+weishenm	为什么	1
+yinwei	因为	1
+yingwei	因为	1
+zenmehuishi	怎么回事	1
+zenmekeneng	怎么可能	1
+meiwenti	没问题	1
+butaidui	不太对	1
+keyi	可以	1
+bushi	不是	1
+haode	好的	1
+mingbai	明白	1
+jixu	继续	1
+xianzai	现在	1
+jintian	今天	1
+mingtian	明天	1
+gongzuo	工作	1
+
+# 输入法产品与技术词
+shurufa	输入法	1
+houxuanci	候选词	1
+houxuanchuang	候选窗	3
+houxuanchuangkou	候选窗口	1
+houxuanpaixu	候选排序	1
+mohupinyin	模糊拼音	1
+ciku	词库	3
+fanyi	翻译	1
+zhongwen	中文	1
+yingwen	英文	1
+rengongzhineng	人工智能	1
+dayuyanmoxing	大语言模型	1
+jiantieban	剪贴板	1
+kuaijiefasong	快捷发送	1
+xitongshezhi	系统设置	3
+anzhuangwancheng	安装完成	3
+banbenhao	版本号	3
+ceshi	测试	1
+denglu	登录	1
+tuichudenglu	退出登录	3
+yonghuciku	用户词库	1
+yonghucidian	用户词典	1
+cipinxuexi	词频学习	1
+zidongfanyi	自动翻译	1
+zhongyinghuyi	中英互译	1
+bendihuancun	本地缓存	1
+lixianmoshi	离线模式	1
+wangluoqingqiu	网络请求	1
+xiangyingsudu	响应速度	1
+jiekoudizhi	接口地址	1
+moxingmingcheng	模型名称	1
+xitongshurufa	系统输入法	1
+anzhuangbao	安装包	1
+ruanjiangengxin	软件更新	1
+yingyongchengxu	应用程序	1
+kaifazhe	开发者	1
+yonghujiemian	用户界面	1
+yonghutiyan	用户体验	1
+shujuyinsi	数据隐私	1
+banjiaofuhao	半角符号	1
+quanjiaofuhao	全角符号	1
+biaoqingfuhao	表情符号	1
+zitidaxiao	字体大小	1
+hengxiangpailie	横向排列	1
+zongxiangpailie	纵向排列	1
+zhongdianse	重点色	1
+biankuangyanse	边框颜色	1
+toumingdu	透明度	1
+
+# 常用动作
+dakai	打开	1
+guanbi	关闭	1
+baocun	保存	1
+shanchu	删除	1
+fuzhi	复制	1
+zhantie	粘贴	1
+fasong	发送	1
+shoudao	收到	1
+chuli	处理	1
+xiufu	修复	1
+shuru	输入	1
+dazi	打字	3
+
+# 质量、速度与稳定性
+jingzhun	精准	3
+sudu	速度	1
+wending	稳定	1
+wendingxing	稳定性	3
+bendi	本地	1
+huancun	缓存	3
+wangluo	网络	1
+
+# 专名和重点回归
+fudimo	伏地魔	1
+gelanfenduo	格兰芬多	1
+huogewoci	霍格沃茨	1
+pingguodiannao	苹果电脑	3
+gudinglilv	固定利率	1
+gudinglilvjiedai	固定利率借贷	1
+
+# “常用容错”模式必须稳定支持的拼写
+zongguo	中国	1
+sanghai	上海	1
+zhonguo	中国	1
+dagn	当	3
+hoa	好	3
+tain	天	3
+yingweida	因为大	1

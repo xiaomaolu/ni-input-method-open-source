@@ -1,0 +1,51 @@
+import AppKit
+import Foundation
+
+@MainActor
+enum SettingsPlatformActions {
+    static func openKeyboardSettings() {
+        let candidates = [
+            "x-apple.systempreferences:com.apple.Keyboard-Settings.extension?Shortcuts",
+            "x-apple.systempreferences:com.apple.preference.keyboard?Shortcuts",
+        ]
+        for value in candidates {
+            guard let url = URL(string: value) else { continue }
+            if NSWorkspace.shared.open(url) {
+                return
+            }
+        }
+    }
+
+    static func openUserDataDirectory() {
+        try? FileManager.default.createDirectory(
+            at: AIIMEPreferences.userDataURL,
+            withIntermediateDirectories: true
+        )
+        NSWorkspace.shared.activateFileViewerSelecting([
+            AIIMEPreferences.userDataURL
+        ])
+    }
+
+    static func copyDiagnostics() {
+        let version = Bundle.main.object(
+            forInfoDictionaryKey: "CFBundleShortVersionString"
+        ) as? String ?? "未知"
+        let build = Bundle.main.object(
+            forInfoDictionaryKey: "CFBundleVersion"
+        ) as? String ?? "未知"
+        let settings = AIIMEPreferences.candidateSnapshot
+        let pinyinSettings = AIIMEPreferences.pinyinSnapshot
+        let report = """
+        \(ProductBrand.displayName) \(version) (\(build))
+        macOS \(ProcessInfo.processInfo.operatingSystemVersionString)
+        候选布局：\(settings.layout.title)
+        候选数量：\(settings.count)
+        候选字号：\(Int(settings.fontSize))
+        每项释义：\(settings.translationMeaningCount)
+        模糊拼音：\(pinyinSettings.fuzzyMode.title)
+        用户数据：\(AIIMEPreferences.userDataURL.path)
+        """
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(report, forType: .string)
+    }
+}

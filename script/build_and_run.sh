@@ -1,0 +1,291 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+MODE="${1:-run}"
+APP_NAME="AIIME"
+DISPLAY_NAME="Ni输入法"
+BUNDLE_ID="com.bluuemp.inputmethod.aiime"
+INPUT_MODE_ID="$BUNDLE_ID.pinyin"
+BUILD_CONFIGURATION="${AIIME_BUILD_CONFIGURATION:-debug}"
+
+PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+BUILD_PATH="$PROJECT_ROOT/.build"
+STAGE_ROOT="${AIIME_STAGE_ROOT:-$BUILD_PATH/aiime-stage}"
+APP_BUNDLE="$STAGE_ROOT/$APP_NAME.app"
+APP_CONTENTS="$APP_BUNDLE/Contents"
+APP_MACOS="$APP_CONTENTS/MacOS"
+APP_RESOURCES="$APP_CONTENTS/Resources"
+APP_FRAMEWORKS="$APP_CONTENTS/Frameworks"
+APP_BINARY="$APP_MACOS/$APP_NAME"
+USER_NAME="$(id -un)"
+INSTALL_DIRECTORY="/Users/$USER_NAME/Library/Input Methods"
+INSTALLED_BUNDLE="$INSTALL_DIRECTORY/$APP_NAME.app"
+SYSTEM_INSTALLED_BUNDLE="/Library/Input Methods/$APP_NAME.app"
+LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+PLIST_TEMPLATE="$PROJECT_ROOT/resources/AIIME-Info.plist"
+RESTORE_AIIME_SELECTION=false
+
+resolve_signing_identity() {
+    if [[ -n "${AIIME_SIGNING_IDENTITY:-}" ]]; then
+        printf '%s\n' "$AIIME_SIGNING_IDENTITY"
+        return
+    fi
+
+    local identity
+    identity="$(security find-identity -v -p codesigning 2>/dev/null \
+        | awk -F '"' '/Apple Development:/ { print $2; exit }')"
+    printf '%s\n' "${identity:--}"
+}
+
+stop_running_input_method() {
+    pkill -x "$APP_NAME" >/dev/null 2>&1 || true
+}
+
+cleanup_staged_bundle() {
+    "$LSREGISTER" -u "$APP_BUNDLE" >/dev/null 2>&1 || true
+    rm -rf "$APP_BUNDLE"
+}
+
+ensure_single_install_target() {
+    if [[ -e "$SYSTEM_INSTALLED_BUNDLE" ]]; then
+        echo "Refusing to create a duplicate input method." >&2
+        echo "A package-installed copy already exists at:" >&2
+        echo "  $SYSTEM_INSTALLED_BUNDLE" >&2
+        echo "Use script/package_release.sh for release builds, or remove the" >&2
+        echo "system copy before using the per-user development installer." >&2
+        exit 1
+    fi
+}
+
+prepare_input_source_for_rebuild() {
+    local current_source
+    current_source="$(xcrun swift \
+        "$PROJECT_ROOT/script/inspect_input_sources.swift" --current \
+        | awk -F= '/^id=/ { print $2; exit }')"
+
+    if [[ "$current_source" == "$INPUT_MODE_ID" ]]; then
+        RESTORE_AIIME_SELECTION=true
+        xcrun swift "$PROJECT_ROOT/script/inspect_input_sources.swift" \
+            --select com.apple.keylayout.ABC >/dev/null
+    fi
+}
+
+build_input_method() {
+    "$PROJECT_ROOT/script/bootstrap_librime.sh"
+    swift test --package-path "$PROJECT_ROOT" --scratch-path "$BUILD_PATH"
+    swift build \
+        --package-path "$PROJECT_ROOT" \
+        --scratch-path "$BUILD_PATH" \
+        --configuration "$BUILD_CONFIGURATION" \
+        --product AIIMERimeSmokeTest
+    local smoke_binary
+    smoke_binary="$(swift build \
+        --package-path "$PROJECT_ROOT" \
+        --scratch-path "$BUILD_PATH" \
+        --configuration "$BUILD_CONFIGURATION" \
+        --show-bin-path)/AIIMERimeSmokeTest"
+    local smoke_user_data="$BUILD_PATH/rime-smoke-user"
+    mkdir -p "$smoke_user_data"
+    DYLD_LIBRARY_PATH="$PROJECT_ROOT/Vendor/librime/lib" \
+        "$smoke_binary" "$PROJECT_ROOT/resources/rime" "$smoke_user_data"
+    swift build \
+        --package-path "$PROJECT_ROOT" \
+        --scratch-path "$BUILD_PATH" \
+        --configuration "$BUILD_CONFIGURATION" \
+        --product "$APP_NAME"
+}
+
+stage_bundle() {
+    local build_binary
+    build_binary="$(swift build \
+        --package-path "$PROJECT_ROOT" \
+        --scratch-path "$BUILD_PATH" \
+        --configuration "$BUILD_CONFIGURATION" \
+        --show-bin-path)/$APP_NAME"
+
+    cleanup_staged_bundle
+    mkdir -p "$APP_MACOS" "$APP_RESOURCES" "$APP_FRAMEWORKS"
+    cp "$build_binary" "$APP_BINARY"
+    cp "$PROJECT_ROOT/Vendor/librime/lib/librime.1.17.0.dylib" \
+        "$APP_FRAMEWORKS/librime.1.dylib"
+    cp "$PLIST_TEMPLATE" "$APP_CONTENTS/Info.plist"
+    xcrun swift "$PROJECT_ROOT/script/generate_icons.swift" \
+        "$APP_RESOURCES"
+    ditto "$PROJECT_ROOT/resources/en.lproj" \
+        "$APP_RESOURCES/en.lproj"
+    ditto "$PROJECT_ROOT/resources/zh-Hans.lproj" \
+        "$APP_RESOURCES/zh-Hans.lproj"
+    cp "$PROJECT_ROOT/resources/LocalTranslationDictionary.json" \
+        "$APP_RESOURCES/LocalTranslationDictionary.json"
+    cp "$PROJECT_ROOT/resources/LocalTranslationGlossary.tsv" \
+        "$APP_RESOURCES/LocalTranslationGlossary.tsv"
+    cp "$PROJECT_ROOT/resources/CC-CEDICT-NOTICE.txt" \
+        "$APP_RESOURCES/CC-CEDICT-NOTICE.txt"
+    ditto "$PROJECT_ROOT/resources/rime" "$APP_RESOURCES/RimeData"
+    chmod +x "$APP_BINARY" "$APP_FRAMEWORKS/librime.1.dylib"
+    plutil -lint "$APP_CONTENTS/Info.plist"
+    local signing_identity
+    signing_identity="$(resolve_signing_identity)"
+    echo "Signing with: $signing_identity"
+    local -a signing_options=(
+        --force
+        --deep
+        --sign "$signing_identity"
+        --identifier "$BUNDLE_ID"
+        --entitlements "$PROJECT_ROOT/resources/AIIME.entitlements"
+    )
+    if [[ "$signing_identity" == "Developer ID Application:"* ]]; then
+        signing_options+=(--options runtime --timestamp)
+    fi
+    codesign --force --sign "$signing_identity" \
+        "$APP_FRAMEWORKS/librime.1.dylib"
+    codesign "${signing_options[@]}" "$APP_BUNDLE"
+    codesign --verify --deep --strict "$APP_BUNDLE"
+
+    local plist="$APP_CONTENTS/Info.plist"
+    local root_source_id mode_source_id connection_name app_icon menu_icon
+    local controller_class data_source_class delegate_class session_controller
+    local app_icon_name app_icon_path
+    root_source_id="$(plutil -extract TISInputSourceID raw "$plist")"
+    mode_source_id="$(/usr/libexec/PlistBuddy -c \
+        "Print :ComponentInputModeDict:tsInputModeListKey:$INPUT_MODE_ID:TISInputSourceID" \
+        "$plist")"
+    connection_name="$(plutil -extract InputMethodConnectionName raw "$plist")"
+    controller_class="$(plutil -extract InputMethodServerControllerClass raw "$plist")"
+    data_source_class="$(plutil -extract InputMethodServerDataSourceClass raw "$plist")"
+    delegate_class="$(plutil -extract InputMethodServerDelegateClass raw "$plist")"
+    session_controller="$(plutil -extract InputMethodSessionController raw "$plist")"
+    app_icon="$(plutil -extract CFBundleIconFile raw "$plist")"
+    app_icon_name="$(plutil -extract CFBundleIconName raw "$plist")"
+    menu_icon="$(plutil -extract tsInputMethodIconFileKey raw "$plist")"
+    [[ "$root_source_id" == "$BUNDLE_ID" ]]
+    [[ "$mode_source_id" == "$INPUT_MODE_ID" ]]
+    [[ "$connection_name" == "${BUNDLE_ID}_Connection" ]]
+    [[ "$controller_class" == "AIIMEInputController" ]]
+    [[ "$data_source_class" == "$controller_class" ]]
+    [[ "$delegate_class" == "$controller_class" ]]
+    [[ "$session_controller" == "$controller_class" ]]
+    app_icon_path="$APP_RESOURCES/$app_icon"
+    if [[ ! -f "$app_icon_path" ]]; then
+        app_icon_path="$app_icon_path.icns"
+    fi
+    test -f "$app_icon_path"
+    [[ "$app_icon_name" == "AIIMEAppIcon" ]]
+    test -f "$APP_RESOURCES/Assets.car"
+    test -f "$APP_RESOURCES/en.lproj/InfoPlist.strings"
+    test -f "$APP_RESOURCES/zh-Hans.lproj/InfoPlist.strings"
+    test -f "$APP_RESOURCES/LocalTranslationDictionary.json"
+    test -f "$APP_RESOURCES/LocalTranslationGlossary.tsv"
+    test -f "$APP_RESOURCES/CC-CEDICT-NOTICE.txt"
+    test -f "$APP_RESOURCES/RimeData/candidate_regression.tsv"
+    test -f "$APP_RESOURCES/RimeData/aiime_pinyin_precise.schema.yaml"
+    test -f "$APP_RESOURCES/RimeData/aiime_pinyin_broad.schema.yaml"
+    [[ "$(plutil -extract LSHasLocalizedDisplayName raw "$plist")" \
+        == "true" ]]
+    [[ "$(plutil -extract CFBundleDisplayName raw "$plist")" \
+        == "$DISPLAY_NAME" ]]
+    [[ "$(/usr/libexec/PlistBuddy \
+        -c "Print :$INPUT_MODE_ID" \
+        "$APP_RESOURCES/zh-Hans.lproj/InfoPlist.strings")" \
+        == "$DISPLAY_NAME" ]]
+    [[ "$(plutil -extract LSBackgroundOnly raw "$plist")" == "true" ]]
+    [[ "$(plutil -extract CFBundleDevelopmentRegion raw "$plist")" \
+        == "zh-Hans" ]]
+    test ! -e "$APP_RESOURCES/InfoPlist.strings"
+    test -f "$APP_RESOURCES/$menu_icon"
+    [[ "$(sips -g hasAlpha "$app_icon_path" 2>/dev/null \
+        | awk '/hasAlpha:/ { print $2 }')" == "yes" ]]
+    [[ "$(sips -g hasAlpha "$APP_RESOURCES/$menu_icon" 2>/dev/null \
+        | awk '/hasAlpha:/ { print $2 }')" == "yes" ]]
+    "$APP_BINARY" --diagnose-bundle
+    "$APP_BINARY" --diagnose-session
+    "$APP_BINARY" --diagnose-settings
+}
+
+install_bundle() {
+    mkdir -p "$INSTALL_DIRECTORY"
+    "$LSREGISTER" -u "$INSTALLED_BUNDLE" >/dev/null 2>&1 || true
+    # Mirror the staged bundle in place. --delete removes stale resources that
+    # would otherwise invalidate the newly copied code signature.
+    mkdir -p "$INSTALLED_BUNDLE"
+    /usr/bin/rsync -a --delete "$APP_BUNDLE/" "$INSTALLED_BUNDLE/"
+    "$LSREGISTER" -f "$INSTALLED_BUNDLE" >/dev/null 2>&1 || true
+    xcrun swift "$PROJECT_ROOT/script/inspect_input_sources.swift" \
+        --register "$INSTALLED_BUNDLE" "$BUNDLE_ID"
+    xcrun swift "$PROJECT_ROOT/script/inspect_input_sources.swift" \
+        "$INPUT_MODE_ID"
+}
+
+launch_input_method() {
+    /usr/bin/open -n "$INSTALLED_BUNDLE"
+
+    # Re-publish after the process has opened its InputMethodKit endpoint.
+    # During development LaunchServices and TIS notice the replaced signed
+    # bundle asynchronously, so wait for that invalidation before registering
+    # the fresh mode one final time.
+    sleep 3
+    xcrun swift "$PROJECT_ROOT/script/inspect_input_sources.swift" \
+        --register "$INSTALLED_BUNDLE" "$INPUT_MODE_ID"
+
+    if [[ "$RESTORE_AIIME_SELECTION" == true ]]; then
+        xcrun swift "$PROJECT_ROOT/script/inspect_input_sources.swift" \
+            --select "$INPUT_MODE_ID" >/dev/null
+    fi
+}
+
+verify_input_method() {
+    sleep 2
+    codesign --verify --deep --strict "$INSTALLED_BUNDLE"
+    test -f "$INSTALLED_BUNDLE/Contents/Frameworks/librime.1.dylib"
+    test -f "$INSTALLED_BUNDLE/Contents/Resources/RimeData/aiime_pinyin.schema.yaml"
+    test -f "$INSTALLED_BUNDLE/Contents/Resources/RimeData/aiime_pinyin_precise.schema.yaml"
+    test -f "$INSTALLED_BUNDLE/Contents/Resources/RimeData/aiime_pinyin_broad.schema.yaml"
+    plutil -extract InputMethodServerControllerClass raw \
+        "$INSTALLED_BUNDLE/Contents/Info.plist"
+    pgrep -x "$APP_NAME" >/dev/null
+    xcrun swift "$PROJECT_ROOT/script/inspect_input_sources.swift" \
+        "$INPUT_MODE_ID"
+    echo "$DISPLAY_NAME is installed and running from: $INSTALLED_BUNDLE"
+}
+
+build_input_method
+stage_bundle
+
+if [[ "$MODE" == "--stage-only" || "$MODE" == "stage-only" ]]; then
+    echo "$DISPLAY_NAME bundle staged at: $APP_BUNDLE"
+    exit 0
+fi
+
+trap cleanup_staged_bundle EXIT
+ensure_single_install_target
+prepare_input_source_for_rebuild
+stop_running_input_method
+install_bundle
+cleanup_staged_bundle
+
+case "$MODE" in
+    run)
+        launch_input_method
+        ;;
+    --debug|debug)
+        lldb -- "$INSTALLED_BUNDLE/Contents/MacOS/$APP_NAME"
+        ;;
+    --logs|logs)
+        launch_input_method
+        /usr/bin/log stream --info --style compact \
+            --predicate "process == \"$APP_NAME\""
+        ;;
+    --telemetry|telemetry)
+        launch_input_method
+        /usr/bin/log stream --info --style compact \
+            --predicate "subsystem == \"$BUNDLE_ID\""
+        ;;
+    --verify|verify)
+        launch_input_method
+        verify_input_method
+        ;;
+    *)
+        echo "usage: $0 [run|--debug|--logs|--telemetry|--verify|--stage-only]" >&2
+        exit 2
+        ;;
+esac

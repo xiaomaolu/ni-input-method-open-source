@@ -1,0 +1,128 @@
+# Rime schema
+# encoding: utf-8
+
+schema:
+  schema_id: aiime_pinyin
+  name: Ni输入法
+  version: "0.3"
+
+switches:
+  - name: ascii_mode
+    reset: 0
+    states: [ 中文, ABC ]
+  - name: full_shape
+    reset: 0
+    states: [ 半角, 全角 ]
+
+engine:
+  processors:
+    - key_binder
+    - speller
+    - punctuator
+    - selector
+    - navigator
+    - express_editor
+  segmentors:
+    - ascii_segmentor
+    - abc_segmentor
+    - punct_segmentor
+    - fallback_segmentor
+  translators:
+    - punct_translator
+    - script_translator
+
+speller:
+  alphabet: zyxwvutsrqponmlkjihgfedcba
+  delimiter: " '"
+  algebra:
+    - derive/^([nl])ue$/$1ve/
+    - derive/^([jqxy])u/$1v/
+    - derive/un$/uen/
+    - derive/ui$/uei/
+    - derive/iu$/iou/
+    # 保留正确拼音，同时派生常见模糊音。
+    - fuzz/^([zcs])h/$1/
+    - fuzz/eng$/en/
+    - fuzz/ing$/in/
+    # 相邻字母倒置或少按一键的容错，来自 Rime 官方示例。
+    - derive/([aeiou])ng$/$1gn/
+    - derive/ong$/on/
+    - derive/ao$/oa/
+    - derive/([iu])a(o|ng?)$/a$1$2/
+
+translator:
+  dictionary: pinyin_simp
+  prism: aiime_pinyin
+  enable_completion: true
+  enable_sentence: true
+  enable_user_dict: true
+  enable_encoder: true
+  strict_spelling: true
+  preedit_format:
+    - xform/([nl])v/$1ü/
+    - xform/([nl])ue/$1üe/
+    - xform/([jqxy])v/$1u/
+
+key_binder:
+  bindings:
+    - { when: always, accept: Shift+space, toggle: full_shape }
+
+punctuator:
+  half_shape:
+    "!": "！"
+    "?": "？"
+    ",": "，"
+    ".": "。"
+    ":": "："
+    ";": "；"
+    "\\": "、"
+    "/": [ "、", "/", "／", "÷" ]
+    "_": "——"
+    "-": [ "-", "—", "–" ]
+    "<": "《"
+    ">": "》"
+    "(": "（"
+    ")": "）"
+    "[": [ "【", "「", "〔" ]
+    "]": [ "】", "」", "〕" ]
+    "{": "｛"
+    "}": "｝"
+    "\"": { pair: [ "“", "”" ] }
+    "'": { pair: [ "‘", "’" ] }
+    "@": [ "@", "★", "※" ]
+    "#": [ "#", "＃", "♯" ]
+    "$": [ "￥", "$", "€", "£" ]
+    "%": [ "%", "％", "‰" ]
+    "&": [ "&", "＆", "……" ]
+    "*": [ "*", "×", "※", "★" ]
+    "+": [ "+", "＋", "±" ]
+    "=": [ "=", "＝", "≈", "≠" ]
+  full_shape:
+    "!": "！"
+    "?": "？"
+    ",": "，"
+    ".": "。"
+    ":": "："
+    ";": "；"
+    "\\": "＼"
+    "/": "／"
+    "_": "＿"
+    "-": "－"
+    "<": "＜"
+    ">": "＞"
+    "(": "（"
+    ")": "）"
+    "[": "［"
+    "]": "］"
+    "{": "｛"
+    "}": "｝"
+    "\"": { pair: [ "“", "”" ] }
+    "'": { pair: [ "‘", "’" ] }
+    "@": "＠"
+    "#": "＃"
+    "$": "＄"
+    "%": "％"
+    "&": "＆"
+    "*": "＊"
+    "+": "＋"
+    "=": "＝"
