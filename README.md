@@ -1,6 +1,6 @@
 # Ni输入法
 
-Ni输入法 is a lightweight, native macOS input method. Version 0.3.14 integrates
+Ni输入法 is a lightweight, native macOS input method. Version 0.3.15 integrates
 librime with a layered Simplified Chinese pinyin dictionary, selectable fuzzy
 pinyin, local user-frequency learning, Chinese punctuation, full-width symbols,
 and pinyin-matched Emoji. It
@@ -35,14 +35,27 @@ cursor.
 macOS caches input-method registration and icons per login session. Both clean
 installations and normal updates register Ni输入法, refresh the relevant text
 input services, and start the canonical bundle without ending the user's login
-session. Use a manual logout only as a last resort when macOS keeps a stale
-registration or icon despite that refresh.
+session. Do not repeatedly reinstall, log out, or restart after a registration
+failure; collect the installer and per-user registration logs instead.
 
 To watch those events:
 
 ```sh
 ./script/build_and_run.sh --telemetry
 ```
+
+Candidate-window changes require a real InputMethodKit runtime check after the
+package is installed. Select Ni输入法, type `nihao`, and run:
+
+```sh
+./script/verify_candidate_window_runtime.sh --wait 30
+```
+
+The command records the installed build identity, canonical process, and actual
+WindowServer presentation result under `dist/diagnostics`. A positive window
+number from the real input-method process is required; the standalone AppKit
+diagnostic is not sufficient. The incident history and release checklist are in
+[`docs/CANDIDATE_WINDOW_RUNTIME_CHECK.md`](docs/CANDIDATE_WINDOW_RUNTIME_CHECK.md).
 
 The Codex Run action invokes the same script without arguments. Other supported
 modes are `--debug`, `--logs`, and `--telemetry`.
@@ -55,12 +68,22 @@ Create the local release image with:
 ./script/package_release.sh
 ```
 
-This produces `dist/Ni输入法-0.3.14.dmg`, containing a package that installs Ni输入法
+This produces `dist/Ni输入法-0.3.15.dmg`, containing a package that installs Ni输入法
 in `/Library/Input Methods`. The app and DMG use Developer ID Application, and
-the installer package uses Developer ID Installer. Neither a clean installation
-nor an update requests logout, restart, or shutdown; both rely on the
-post-install refresh and start the canonical AIIME bundle. Packaging does not
-reinstall the installed input method, and all temporary `.app`
+the installer package uses Developer ID Installer. Release builds are universal
+`arm64 + x86_64` binaries. Neither a clean installation nor an update requests
+logout, restart, or shutdown; both rely on the post-install refresh and start
+the canonical AIIME bundle. The installer first publishes the system bundle,
+then registers and enables the mode inside the active GUI user's bootstrap
+session. It enables the mode-aware parent input method before the selectable
+pinyin child, verifies both TIS records, and retries instead of silently
+reporting success. A system LaunchAgent also
+runs in each real Aqua user session and registers a missing source at login;
+it does not re-enable a source which that user intentionally disabled. The
+installer transcript is available at `/Library/Logs/NiInputMethodInstall.log`,
+and the per-user registration transcript is available at
+`~/Library/Logs/NiInputMethodRegistration.log`. Packaging does not reinstall the
+installed input method, and all temporary `.app`
 payload/inspection copies are removed when the package finishes.
 
 Before distribution, notarize both the Sparkle package and first-install DMG:
@@ -115,8 +138,9 @@ Chinese and English candidates can be translated in the same page. Every
 keystroke cancels stale work, so a late result cannot be attached to a newer
 composition or reorder the page.
 
-When automatic AI candidate is enabled, a debounced request generates one
-candidate and inserts it in the fixed second position.
+When automatic AI candidate is enabled, a debounced request asks for three
+structured candidates, validates and reranks them locally, then inserts only
+the best result in the fixed second position.
 It carries the small Ni logo, shows request state in the candidate header, and
 uses both memory and a small persistent local response cache. AI candidate work
 has priority over optional network translation, so two requests do not compete
@@ -126,6 +150,14 @@ first. A matching later local candidate moves into the AI slot while
 retaining Rime learning; a match with the first candidate is displayed as a
 separate badged AI reference in second place. Tab can explicitly refresh that
 reference; it is not required for ordinary use or translation.
+
+The AI request follows the selected pinyin fuzzy mode instead of applying a
+hidden universal correction rule. Users can optionally include only the recent
+short sentence before the caret (up to 40 characters); unsupported editors
+fall back to composition-only context. Ni records selected or skipped AI
+candidates by normalized pinyin in `AICandidateFeedback.json`, but never stores
+the surrounding document context. That feedback participates in the next
+local rerank and can be cleared independently from AI settings.
 
 AI and recognized-English candidates now have a separate local-only learning
 layer. After the same candidate is selected twice for the same normalized
@@ -189,12 +221,18 @@ common fuzzy spellings against explicit top-1/top-3 expectations. The smoke suit
 also switches among all three schemas to ensure their fuzzy boundaries do not
 silently collapse into one shared Rime prism.
 
-English-looking text inside a pinyin composition is recognized locally: spaces
-and pinyin separators are normalized (`ni'ce` and `ni ce` become `nice`), then
-the bundled bilingual dictionary and the macOS spell checker validate it. The
-English word appears in the second candidate position with a Chinese meaning
-when available, and selecting it commits only the English word. This
-recognition never uses the network.
+English-looking text inside a pinyin composition is recognized locally. Clear
+English intent—for example a word with no viable pinyin candidates, `ChatGPT`,
+`GPT-5`, `API`, or `don't`—switches the composition to direct-English mode. The
+original spelling and case become candidate 1, a compact Chinese meaning is
+shown below it, and the duplicate automatic Chinese AI candidate is suppressed.
+Space commits the word plus a real trailing space; Return passes the original
+Return to the editor after committing; punctuation commits both pieces in one
+keystroke. A nearby macOS spelling correction can be selected with Tab.
+Ambiguous inputs such as `can`, `fan`, and `men` remain Chinese-first. Pinyin
+separators are still normalized (`ni'ce` and `ni ce` become `nice`). Recognition
+uses only the bundled bilingual dictionary and macOS spell checker, never the
+network.
 
 One-shot translation keeps the committed source unchanged while the result is
 streamed in the candidate panel, then performs one final replacement. Native

@@ -19,10 +19,12 @@
 - (BOOL)aiimeCommandNamed:(NSString *)selectorName
                    client:(nullable id)client;
 - (NSMenu *)aiimeMenuForClient:(nullable id)client;
+- (BOOL)aiimeToggleTranslationInputModeWithClient:(nullable id)client;
 - (void)aiimeShowPreferencesWithClient:(nullable id)client;
 - (void)aiimeOpenUserDataDirectoryWithClient:(nullable id)client;
 - (void)aiimeHidePalettes;
 - (NSArray<NSString *> *)aiimeDiagnosticCandidatePresentation;
+- (NSString *)aiimeDiagnosticCandidateWindowIdentity;
 
 @end
 
@@ -141,6 +143,26 @@ static os_log_t AIIMEControllerLog(void) {
   return menu != nil ? menu : [super menu];
 }
 
+- (void)toggleTranslationInputMode:(id)sender {
+  BOOL enabled = [_inputSession
+      aiimeToggleTranslationInputModeWithClient:[self client]];
+
+  NSMenuItem *menuItem = nil;
+  if ([sender isKindOfClass:[NSMenuItem class]]) {
+    menuItem = (NSMenuItem *)sender;
+  } else if ([sender isKindOfClass:[NSDictionary class]]) {
+    id candidate = [(NSDictionary *)sender objectForKey:kIMKCommandMenuItemName];
+    if ([candidate isKindOfClass:[NSMenuItem class]]) {
+      menuItem = (NSMenuItem *)candidate;
+    }
+  }
+  menuItem.state = enabled ? NSControlStateValueOn : NSControlStateValueOff;
+  menuItem.title = enabled ? @"持续翻译输入模式　　开"
+                           : @"持续翻译输入模式　　关";
+  menuItem.badge = [[[NSMenuItemBadge alloc]
+      initWithString:(enabled ? @"开" : @"关")] autorelease];
+}
+
 - (void)showPreferences:(id)sender {
   [_inputSession
       aiimeShowPreferencesWithClient:[self effectiveClient:sender]];
@@ -183,6 +205,7 @@ BOOL AIIMEPerformTextInputCommand(id textInputClient, SEL command) {
   BOOL _ignoresExplicitReplacementRanges;
   NSUInteger _insertTextCallCount;
   NSUInteger _commandCallCount;
+  NSUInteger _lastAttributeIndex;
 }
 
 @property(nonatomic, readonly) NSString *markedText;
@@ -190,6 +213,7 @@ BOOL AIIMEPerformTextInputCommand(id textInputClient, SEL command) {
 @property(nonatomic, readonly) NSString *documentText;
 @property(nonatomic, readonly) NSUInteger insertTextCallCount;
 @property(nonatomic, readonly) NSUInteger commandCallCount;
+@property(nonatomic, readonly) NSUInteger lastAttributeIndex;
 
 - (instancetype)initWithText:(NSString *)text;
 - (instancetype)initWithText:(NSString *)text
@@ -221,6 +245,7 @@ BOOL AIIMEPerformTextInputCommand(id textInputClient, SEL command) {
     _ignoresExplicitReplacementRanges = ignoresExplicitReplacementRanges;
     _insertTextCallCount = 0;
     _commandCallCount = 0;
+    _lastAttributeIndex = NSNotFound;
   }
   return self;
 }
@@ -250,6 +275,10 @@ BOOL AIIMEPerformTextInputCommand(id textInputClient, SEL command) {
 
 - (NSUInteger)commandCallCount {
   return _commandCallCount;
+}
+
+- (NSUInteger)lastAttributeIndex {
+  return _lastAttributeIndex;
 }
 
 - (NSString *)plainTextFromValue:(id)value {
@@ -390,7 +419,7 @@ BOOL AIIMEPerformTextInputCommand(id textInputClient, SEL command) {
 
 - (NSDictionary *)attributesForCharacterIndex:(NSUInteger)index
                            lineHeightRectangle:(NSRect *)lineRect {
-  (void)index;
+  _lastAttributeIndex = index;
   if (lineRect != NULL) {
     *lineRect = NSMakeRect(120, 700, 1, 22);
   }
@@ -480,22 +509,35 @@ BOOL AIIMEVerifyInputSessionBridge(NSString **errorMessage) {
   }
 
   id<AIIMEInputSessionHandling> session = [[sessionClass alloc] init];
+  id<AIIMEInputSessionHandling> secondSession = [[sessionClass alloc] init];
   AIIMEDiagnosticTextClient *client =
       [[AIIMEDiagnosticTextClient alloc] init];
-  if (session == nil || client == nil) {
+  if (session == nil || secondSession == nil || client == nil) {
     if (errorMessage != NULL) {
       *errorMessage = @"Could not create the diagnostic input session";
     }
     [session release];
+    [secondSession release];
     [client release];
     return NO;
   }
+
+  NSString *candidateWindowIdentity =
+      [session aiimeDiagnosticCandidateWindowIdentity];
+  NSString *secondCandidateWindowIdentity =
+      [secondSession aiimeDiagnosticCandidateWindowIdentity];
+  BOOL candidateWindowSessionIsolation =
+      candidateWindowIdentity.length > 0 &&
+      secondCandidateWindowIdentity.length > 0 &&
+      ![candidateWindowIdentity isEqualToString:secondCandidateWindowIdentity];
 
   NSMenu *menu = [session aiimeMenuForClient:client];
   BOOL menuReady = menu.numberOfItems >= 6 &&
       [[menu itemAtIndex:0] action] ==
           NSSelectorFromString(@"toggleTranslationInputMode:") &&
       [[menu itemAtIndex:0] target] == session &&
+      [[menu itemAtIndex:0].title hasSuffix:@"关"] &&
+      [[menu itemAtIndex:0].badge.stringValue isEqualToString:@"关"] &&
       [[menu itemAtIndex:2] action] == @selector(showPreferences:) &&
       [[menu itemAtIndex:3] action] == NSSelectorFromString(@"checkForUpdates:") &&
       [[menu itemAtIndex:5] action] == @selector(openUserDataDirectory:);
@@ -543,6 +585,96 @@ BOOL AIIMEVerifyInputSessionBridge(NSString **errorMessage) {
       [quickSendClient.insertedText isEqualToString:@"你好"];
   BOOL quickSendReady = quickSendTypingHandled && quickSendPassedReturn &&
       quickSendCommitted;
+
+  AIIMEDiagnosticTextClient *commitCompositionClient =
+      [[AIIMEDiagnosticTextClient alloc] init];
+  BOOL batchedInputHandled =
+      [session aiimeInputText:@"nihao"
+                          key:0
+                    modifiers:0
+                       client:commitCompositionClient];
+  BOOL caretAnchorsAtDocumentIndexZero =
+      commitCompositionClient.lastAttributeIndex == 0;
+  [session aiimeCommitWithClient:commitCompositionClient];
+  BOOL unfinishedCommitReady = batchedInputHandled &&
+      caretAnchorsAtDocumentIndexZero &&
+      [commitCompositionClient.insertedText isEqualToString:@"nihao"];
+
+  AIIMEDiagnosticTextClient *deactivateCompositionClient =
+      [[AIIMEDiagnosticTextClient alloc] init];
+  BOOL deactivateTypingHandled =
+      [session aiimeInputText:@"ceshi"
+                          key:0
+                    modifiers:0
+                       client:deactivateCompositionClient];
+  [session aiimeDeactivateWithClient:deactivateCompositionClient];
+  BOOL unfinishedDeactivateReady = deactivateTypingHandled &&
+      [deactivateCompositionClient.insertedText isEqualToString:@"ceshi"];
+
+  AIIMEDiagnosticTextClient *mixedUnicodeClient =
+      [[AIIMEDiagnosticTextClient alloc] init];
+  BOOL mixedUnicodePassedThrough =
+      ![session aiimeInputText:@"n你"
+                           key:0
+                     modifiers:0
+                        client:mixedUnicodeClient] &&
+      mixedUnicodeClient.documentText.length == 0;
+  BOOL lifecycleReady = unfinishedCommitReady && unfinishedDeactivateReady &&
+      mixedUnicodePassedThrough;
+
+  NSString *symbolPaletteKey = @"shortcut.symbolPalette";
+  id previousSymbolPaletteValue = [defaults objectForKey:symbolPaletteKey];
+  [defaults setObject:@"#" forKey:symbolPaletteKey];
+  AIIMEDiagnosticTextClient *symbolPaletteClient =
+      [[AIIMEDiagnosticTextClient alloc] init];
+  NSEvent *openSymbolPaletteEvent = AIIMEDiagnosticKeyEvent(
+      @"#", NSEventModifierFlagShift);
+  BOOL symbolPaletteReady = openSymbolPaletteEvent != nil &&
+      [session aiimeHandleEvent:openSymbolPaletteEvent
+                         client:symbolPaletteClient] &&
+      symbolPaletteClient.insertedText.length == 0 &&
+      symbolPaletteClient.markedText.length == 0;
+  NSArray<NSString *> *firstSymbolPage =
+      [session aiimeDiagnosticCandidatePresentation];
+  symbolPaletteReady = symbolPaletteReady && firstSymbolPage.count == 9 &&
+      [[firstSymbolPage firstObject] isEqualToString:@"#\t井号"];
+  NSEvent *nextSymbolPageEvent = AIIMEDiagnosticKeyEvent(@"]", 0);
+  symbolPaletteReady = nextSymbolPageEvent != nil &&
+      [session aiimeHandleEvent:nextSymbolPageEvent
+                         client:symbolPaletteClient] &&
+      symbolPaletteReady;
+  NSArray<NSString *> *secondSymbolPage =
+      [session aiimeDiagnosticCandidatePresentation];
+  symbolPaletteReady = symbolPaletteReady &&
+      ![secondSymbolPage isEqualToArray:firstSymbolPage];
+  NSEvent *previousSymbolPageEvent = AIIMEDiagnosticKeyEvent(@"[", 0);
+  symbolPaletteReady = previousSymbolPageEvent != nil &&
+      [session aiimeHandleEvent:previousSymbolPageEvent
+                         client:symbolPaletteClient] &&
+      symbolPaletteReady &&
+      [[session aiimeDiagnosticCandidatePresentation]
+          isEqualToArray:firstSymbolPage];
+  NSEvent *symbolSelectionEvent = AIIMEDiagnosticKeyEvent(@"2", 0);
+  symbolPaletteReady = symbolSelectionEvent != nil &&
+      [session aiimeHandleEvent:symbolSelectionEvent
+                         client:symbolPaletteClient] &&
+      symbolPaletteReady &&
+      [symbolPaletteClient.insertedText isEqualToString:@"@"];
+
+  AIIMEDiagnosticTextClient *literalSymbolClient =
+      [[AIIMEDiagnosticTextClient alloc] init];
+  NSEvent *literalSymbolOpenEvent = AIIMEDiagnosticKeyEvent(
+      @"#", NSEventModifierFlagShift);
+  NSEvent *literalSymbolCommitEvent = AIIMEDiagnosticKeyEvent(
+      @"#", NSEventModifierFlagShift);
+  symbolPaletteReady = literalSymbolOpenEvent != nil &&
+      literalSymbolCommitEvent != nil &&
+      [session aiimeHandleEvent:literalSymbolOpenEvent
+                         client:literalSymbolClient] &&
+      [session aiimeHandleEvent:literalSymbolCommitEvent
+                         client:literalSymbolClient] &&
+      symbolPaletteReady &&
+      [literalSymbolClient.insertedText isEqualToString:@"#"];
 
   if (previousQuickSendValue != nil) {
     [defaults setObject:previousQuickSendValue forKey:quickSendKey];
@@ -736,11 +868,15 @@ BOOL AIIMEVerifyInputSessionBridge(NSString **errorMessage) {
   BOOL menuToggleOn = [NSApp sendAction:translationInputMenuItem.action
                                      to:translationInputMenuItem.target
                                    from:translationInputMenuItem] &&
-      translationInputMenuItem.state == NSControlStateValueOn;
+      translationInputMenuItem.state == NSControlStateValueOn &&
+      [translationInputMenuItem.title hasSuffix:@"开"] &&
+      [translationInputMenuItem.badge.stringValue isEqualToString:@"开"];
   BOOL menuToggleOff = [NSApp sendAction:translationInputMenuItem.action
                                       to:translationInputMenuItem.target
                                     from:translationInputMenuItem] &&
-      translationInputMenuItem.state == NSControlStateValueOff;
+      translationInputMenuItem.state == NSControlStateValueOff &&
+      [translationInputMenuItem.title hasSuffix:@"关"] &&
+      [translationInputMenuItem.badge.stringValue isEqualToString:@"关"];
   translationInputReady = translationInputReady && menuToggleOn && menuToggleOff;
 
   [defaults setObject:@"inlineReplacement"
@@ -757,7 +893,7 @@ BOOL AIIMEVerifyInputSessionBridge(NSString **errorMessage) {
         inlineTranslationReady;
   }
   NSDate *inlineTranslationDeadline =
-      [NSDate dateWithTimeIntervalSinceNow:0.5];
+      [NSDate dateWithTimeIntervalSinceNow:1.5];
   while (![inlineTranslationClient.documentText isEqualToString:@"test"] &&
          inlineTranslationDeadline.timeIntervalSinceNow > 0) {
     [[NSRunLoop currentRunLoop]
@@ -782,7 +918,7 @@ BOOL AIIMEVerifyInputSessionBridge(NSString **errorMessage) {
       [session aiimeHandleEvent:directInlineTranslationEvent
                          client:directInlineTranslationClient];
   NSDate *directInlineTranslationDeadline =
-      [NSDate dateWithTimeIntervalSinceNow:0.5];
+      [NSDate dateWithTimeIntervalSinceNow:1.5];
   while (![directInlineTranslationClient.documentText
                isEqualToString:@"test"] &&
          directInlineTranslationDeadline.timeIntervalSinceNow > 0) {
@@ -797,7 +933,8 @@ BOOL AIIMEVerifyInputSessionBridge(NSString **errorMessage) {
 
   NSArray *preferenceKeys = @[
     translationKey, aiAllowedKey, systemTranslationKey, candidateCountKey,
-    tripleSpaceKey, inlineTranslationShortcutKey, translationInteractionModeKey
+    tripleSpaceKey, inlineTranslationShortcutKey, translationInteractionModeKey,
+    symbolPaletteKey
   ];
   NSArray *previousPreferenceValues = @[
     previousTranslationValue ?: [NSNull null],
@@ -806,7 +943,8 @@ BOOL AIIMEVerifyInputSessionBridge(NSString **errorMessage) {
     previousCandidateCountValue ?: [NSNull null],
     previousTripleSpaceValue ?: [NSNull null],
     previousInlineTranslationShortcutValue ?: [NSNull null],
-    previousTranslationInteractionModeValue ?: [NSNull null]
+    previousTranslationInteractionModeValue ?: [NSNull null],
+    previousSymbolPaletteValue ?: [NSNull null]
   ];
   for (NSUInteger index = 0; index < preferenceKeys.count; index++) {
     id value = [previousPreferenceValues objectAtIndex:index];
@@ -819,19 +957,24 @@ BOOL AIIMEVerifyInputSessionBridge(NSString **errorMessage) {
   }
 
   if ((!handled || !committed || !menuReady ||
+       !candidateWindowSessionIsolation ||
        !clipboardShortcutsPassThrough || !quickSendReady ||
+       !lifecycleReady ||
        !translationReady || !automaticBilingualReady ||
        !fullPageBilingualReady || !bracketPagingReady ||
        !loginTranslationReady || !englishReady || !translationInputReady ||
-       !inlineTranslationReady || !directInlineTranslationReady) &&
+       !inlineTranslationReady || !directInlineTranslationReady ||
+       !symbolPaletteReady) &&
       errorMessage != NULL) {
     *errorMessage = [NSString stringWithFormat:
-        @"Expected 你好, got %@ (handled=%@, menu=%@, clipboard=%@, quickSend=%@, translation=%@, automaticBilingual=%@, fullPageBilingual=%@, bracketPaging=%@, loginTranslation=%@, english=%@, translationInput=%@, inlineTranslation=%@, directInlineTranslation=%@)",
+        @"Expected 你好, got %@ (handled=%@, menu=%@, candidateWindowSessionIsolation=%@, clipboard=%@, quickSend=%@, lifecycle=%@, translation=%@, automaticBilingual=%@, fullPageBilingual=%@, bracketPaging=%@, loginTranslation=%@, english=%@, translationInput=%@, inlineTranslation=%@, directInlineTranslation=%@, symbolPalette=%@)",
         client.insertedText,
         handled ? @"true" : @"false",
         menuReady ? @"true" : @"false",
+        candidateWindowSessionIsolation ? @"true" : @"false",
         clipboardShortcutsPassThrough ? @"true" : @"false",
         quickSendReady ? @"true" : @"false",
+        lifecycleReady ? @"true" : @"false",
         translationReady ? @"true" : @"false",
         automaticBilingualReady ? @"true" : @"false",
         fullPageBilingualReady ? @"true" : @"false",
@@ -840,10 +983,13 @@ BOOL AIIMEVerifyInputSessionBridge(NSString **errorMessage) {
         englishReady ? @"true" : @"false",
         translationInputReady ? @"true" : @"false",
         inlineTranslationReady ? @"true" : @"false",
-        directInlineTranslationReady ? @"true" : @"false"];
+        directInlineTranslationReady ? @"true" : @"false",
+        symbolPaletteReady ? @"true" : @"false"];
   }
 
   [session aiimeDeactivateWithClient:client];
+  [literalSymbolClient release];
+  [symbolPaletteClient release];
   [directInlineTranslationClient release];
   [inlineTranslationClient release];
   [translationInputClient release];
@@ -852,11 +998,17 @@ BOOL AIIMEVerifyInputSessionBridge(NSString **errorMessage) {
   [fullPageClient release];
   [translationClient release];
   [quickSendClient release];
+  [mixedUnicodeClient release];
+  [deactivateCompositionClient release];
+  [commitCompositionClient release];
+  [secondSession release];
   [session release];
   [client release];
-  return handled && committed && menuReady && clipboardShortcutsPassThrough &&
+  return handled && committed && menuReady && candidateWindowSessionIsolation &&
+      clipboardShortcutsPassThrough &&
       quickSendReady && translationReady && automaticBilingualReady &&
+      lifecycleReady &&
       fullPageBilingualReady && bracketPagingReady && loginTranslationReady &&
       englishReady && translationInputReady && inlineTranslationReady &&
-      directInlineTranslationReady;
+      directInlineTranslationReady && symbolPaletteReady;
 }

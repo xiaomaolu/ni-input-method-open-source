@@ -96,6 +96,65 @@ public enum InlineTranslationKeyboardSelectionPlan {
     }
 }
 
+public struct InlineTranslationAnimationPlan: Equatable, Sendable {
+    public let deletionCharactersPerFrame: Int
+    public let insertionCharactersPerFrame: Int
+    public let frameIntervalNanoseconds: UInt64
+    public let transitionPauseNanoseconds: UInt64
+
+    public init(
+        deletionCharactersPerFrame: Int,
+        insertionCharactersPerFrame: Int,
+        frameIntervalNanoseconds: UInt64,
+        transitionPauseNanoseconds: UInt64
+    ) {
+        self.deletionCharactersPerFrame = deletionCharactersPerFrame
+        self.insertionCharactersPerFrame = insertionCharactersPerFrame
+        self.frameIntervalNanoseconds = frameIntervalNanoseconds
+        self.transitionPauseNanoseconds = transitionPauseNanoseconds
+    }
+}
+
+/// Keeps the visible replacement animation brisk regardless of sentence
+/// length. Short text advances one grapheme at a time; longer text removes or
+/// inserts a few graphemes per frame so the whole interaction stays close to
+/// one second instead of growing linearly without a bound.
+public enum InlineTranslationAnimationPolicy {
+    public static func plan(
+        sourceCharacterCount: Int,
+        translationCharacterCount: Int
+    ) -> InlineTranslationAnimationPlan {
+        let sourceCount = max(0, sourceCharacterCount)
+        let translationCount = max(0, translationCharacterCount)
+        let deletionStep = max(1, ceilingDivision(sourceCount, by: 48))
+        let insertionStep = max(1, ceilingDivision(translationCount, by: 72))
+        let deletionFrames = ceilingDivision(sourceCount, by: deletionStep)
+        let insertionFrames = ceilingDivision(
+            translationCount,
+            by: insertionStep
+        )
+        let frameCount = max(1, deletionFrames + insertionFrames)
+        let targetDuration: UInt64 = 900_000_000
+        let interval = min(
+            55_000_000,
+            max(6_000_000, targetDuration / UInt64(frameCount))
+        )
+        return InlineTranslationAnimationPlan(
+            deletionCharactersPerFrame: deletionStep,
+            insertionCharactersPerFrame: insertionStep,
+            frameIntervalNanoseconds: interval,
+            transitionPauseNanoseconds: frameCount > 80
+                ? 20_000_000
+                : 45_000_000
+        )
+    }
+
+    private static func ceilingDivision(_ value: Int, by divisor: Int) -> Int {
+        guard value > 0 else { return 0 }
+        return (value + divisor - 1) / divisor
+    }
+}
+
 /// Resolves the smallest useful document range for a one-shot translation.
 /// The input-method layer supplies either the selected text or a bounded slice
 /// immediately before the caret; this pure policy keeps all UTF-16 range math

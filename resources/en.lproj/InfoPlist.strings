@@ -2,3 +2,5 @@
 "CFBundleName" = "Ni输入法";
 "com.bluuemp.inputmethod.aiime" = "Ni输入法";
 "com.bluuemp.inputmethod.aiime.pinyin" = "Ni输入法";
+"NSLocationUsageDescription" = "Ni uses your location only when you choose Use Current Location, converting it into an address you can insert.";
+"NSLocationWhenInUseUsageDescription" = "Ni uses your location only when you choose Use Current Location, converting it into an address you can insert.";

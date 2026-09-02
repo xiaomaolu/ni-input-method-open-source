@@ -12,6 +12,13 @@ TEMPLATE="$PROJECT_ROOT/resources/AppcastTemplate.xml"
 SPARKLE_TOOLS="$PROJECT_ROOT/.build/artifacts/sparkle/Sparkle/bin"
 SIGN_UPDATE="$SPARKLE_TOOLS/sign_update"
 GENERATE_KEYS="$SPARKLE_TOOLS/generate_keys"
+RUNTIME_RECORD_DIRECTORY="$PROJECT_ROOT/dist/diagnostics"
+PACKAGE_INSPECTION="$(mktemp -d "${TMPDIR:-/tmp}/aiime-update-check.XXXXXX")"
+
+cleanup() {
+    rm -rf "$PACKAGE_INSPECTION"
+}
+trap cleanup EXIT
 
 if [[ ! -f "$PACKAGE" ]]; then
     echo "Missing update package: $PACKAGE" >&2
@@ -31,6 +38,46 @@ PACKAGE_SIGNATURE="$(pkgutil --check-signature "$PACKAGE" 2>&1)"
 printf '%s\n' "$PACKAGE_SIGNATURE"
 grep -Fq 'Developer ID Installer:' <<< "$PACKAGE_SIGNATURE"
 xcrun stapler validate "$PACKAGE"
+
+# A standalone AppKit diagnostic cannot prove that WindowServer accepted the
+# candidate panel in the real InputMethodKit host. Refuse to prepare an online
+# update until this exact packaged build has a successful live-runtime record.
+pkgutil --expand-full "$PACKAGE" "$PACKAGE_INSPECTION/package"
+packaged_info_plist="$(find "$PACKAGE_INSPECTION/package" -type f \
+    -path '*/Library/Input Methods/AIIME.app/Contents/Info.plist' \
+    -print -quit)"
+if [[ -z "$packaged_info_plist" ]]; then
+    echo "Could not find AIIME.app in the update package." >&2
+    exit 1
+fi
+packaged_build_id="$(plutil -extract AIIMEBuildIdentifier raw \
+    "$packaged_info_plist")"
+runtime_record=""
+runtime_records=(
+    "$RUNTIME_RECORD_DIRECTORY"/candidate-window-runtime-*.log
+)
+# ripgrep may emit matching files in parallel rather than chronological order.
+# Walk the timestamped filenames from newest to oldest and accept the newest
+# successful record for this exact packaged build.
+for ((index=${#runtime_records[@]} - 1; index >= 0; index--)); do
+    candidate_record="${runtime_records[$index]}"
+    if [[ ! -f "$candidate_record" ]]; then
+        continue
+    fi
+    if rg -q -F "build_id=$packaged_build_id" "$candidate_record" \
+        && rg -q '^result=PASS$' "$candidate_record"; then
+        runtime_record="$candidate_record"
+        break
+    fi
+done
+if [[ -z "$runtime_record" ]]; then
+    echo "Missing a successful real InputMethodKit candidate-window check" >&2
+    echo "for packaged build: $packaged_build_id" >&2
+    echo "Install this package, select Ni输入法, type nihao, then run:" >&2
+    echo "  script/verify_candidate_window_runtime.sh --wait 30" >&2
+    exit 1
+fi
+echo "Candidate runtime gate: $runtime_record"
 
 expected_public_key="$(plutil -extract SUPublicEDKey raw "$PLIST")"
 actual_public_key="$($GENERATE_KEYS --account "$ACCOUNT" -p)"

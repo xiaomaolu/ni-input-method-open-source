@@ -55,7 +55,7 @@ class RimeRuntime {
     traits.user_data_dir = user_data_path_.c_str();
     traits.distribution_name = "Ni输入法";
     traits.distribution_code_name = "aiime";
-    traits.distribution_version = "0.3.14";
+    traits.distribution_version = "0.3.15";
     traits.app_name = "rime.aiime";
     // Preset-vocabulary expansion skips entries whose rare characters are not
     // present in the compact base dictionary. They are harmless but can emit
@@ -377,6 +377,16 @@ RimeResult RimeEngine::SelectHighlightedCandidate() {
   const bool handled = state.runtime.api()->select_candidate(
       state.session_id, state.candidate_offset + relative_highlight);
   return state.Snapshot(handled);
+}
+
+std::string RimeEngine::RawInput() const {
+  if (!ready()) {
+    return {};
+  }
+  std::lock_guard<std::mutex> lock(implementation_->runtime.mutex());
+  const char* input = implementation_->runtime.api()->get_input(
+      implementation_->session_id);
+  return input == nullptr ? std::string() : std::string(input);
 }
 
 void RimeEngine::Clear() {

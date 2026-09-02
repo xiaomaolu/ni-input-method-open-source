@@ -1,21 +1,25 @@
 import Foundation
+import OSLog
 
 public struct AIServiceConfiguration: Sendable, Equatable {
     public let endpoint: String
     public let model: String
     public let apiKey: String
     public let requiresAPIKey: Bool
+    public let provider: AIServiceProvider?
 
     public init(
         endpoint: String,
         model: String,
         apiKey: String,
-        requiresAPIKey: Bool = true
+        requiresAPIKey: Bool = true,
+        provider: AIServiceProvider? = nil
     ) {
         self.endpoint = endpoint
         self.model = model
         self.apiKey = apiKey
         self.requiresAPIKey = requiresAPIKey
+        self.provider = provider
     }
 
     public func validatedEndpointURL() throws -> URL {
@@ -27,6 +31,17 @@ public struct AIServiceConfiguration: Sendable, Equatable {
             components.host?.isEmpty == false
         else {
             throw AIClientError.invalidEndpoint
+        }
+
+        if scheme == "http" {
+            let host = components.host?.lowercased() ?? ""
+            let isLoopback = host == "localhost"
+                || host == "localhost."
+                || host == "127.0.0.1"
+                || host == "::1"
+            guard isLoopback else {
+                throw AIClientError.insecureEndpoint
+            }
         }
 
         var path = components.path
@@ -59,6 +74,13 @@ public struct AIServiceConfiguration: Sendable, Equatable {
     }
 }
 
+public enum AIChatRequestPurpose: String, Sendable {
+    case standard
+    case candidate
+    case translation
+    case connectionTest
+}
+
 public struct AIChatMessage: Codable, Sendable, Equatable {
     public let role: String
     public let content: String
@@ -71,6 +93,7 @@ public struct AIChatMessage: Codable, Sendable, Equatable {
 
 public enum AIClientError: LocalizedError, Equatable {
     case invalidEndpoint
+    case insecureEndpoint
     case missingModel
     case missingAPIKey
     case invalidHTTPResponse
@@ -85,6 +108,8 @@ public enum AIClientError: LocalizedError, Equatable {
         switch self {
         case .invalidEndpoint:
             "接口地址无效；请填写 http/https 地址"
+        case .insecureEndpoint:
+            "远程接口必须使用 HTTPS；HTTP 仅允许本机 localhost"
         case .missingModel:
             "请先填写模型名称"
         case .missingAPIKey:
@@ -110,6 +135,11 @@ public enum AIClientError: LocalizedError, Equatable {
 }
 
 public final class OpenAICompatibleClient: @unchecked Sendable {
+    private static let logger = Logger(
+        subsystem: "com.bluuemp.inputmethod.aiime",
+        category: "AINetwork"
+    )
+
     private let configuration: AIServiceConfiguration
     private let session: URLSession
     private let timeout: TimeInterval
@@ -126,16 +156,26 @@ public final class OpenAICompatibleClient: @unchecked Sendable {
 
     public func makeRequest(
         messages: [AIChatMessage],
-        streaming: Bool = false
+        streaming: Bool = false,
+        purpose: AIChatRequestPurpose = .standard
     ) throws -> URLRequest {
         try configuration.validate()
         let endpointURL = try configuration.validatedEndpointURL()
+        let tuning = requestTuning(for: purpose)
         let payload = ChatCompletionRequest(
             model: configuration.model.trimmingCharacters(
                 in: .whitespacesAndNewlines
             ),
             messages: messages,
-            stream: streaming ? true : nil
+            stream: streaming ? true : nil,
+            maxTokens: tuning.maxTokens,
+            temperature: tuning.temperature,
+            responseFormat: tuning.usesJSONResponse
+                ? ChatResponseFormat(type: "json_object")
+                : nil,
+            thinking: tuning.disablesThinking
+                ? ChatThinkingControl(type: "disabled")
+                : nil
         )
 
         var request = URLRequest(url: endpointURL)
@@ -156,8 +196,12 @@ public final class OpenAICompatibleClient: @unchecked Sendable {
         return request
     }
 
-    public func complete(messages: [AIChatMessage]) async throws -> String {
-        let request = try makeRequest(messages: messages)
+    public func complete(
+        messages: [AIChatMessage],
+        purpose: AIChatRequestPurpose = .standard
+    ) async throws -> String {
+        let startedAt = Date()
+        let request = try makeRequest(messages: messages, purpose: purpose)
         let (data, response) = try await session.data(for: request)
         guard let httpResponse = response as? HTTPURLResponse else {
             throw AIClientError.invalidHTTPResponse
@@ -166,7 +210,11 @@ public final class OpenAICompatibleClient: @unchecked Sendable {
             let message = OpenAICompatibleResponseParser.errorMessage(from: data)
             throw AIClientError.httpStatus(httpResponse.statusCode, message)
         }
-        return try OpenAICompatibleResponseParser.content(from: data)
+        let result = try OpenAICompatibleResponseParser.content(from: data)
+        Self.logger.notice(
+            "AI request completed purpose=\(purpose.rawValue, privacy: .public) provider=\(self.providerName, privacy: .public) streaming=false totalMs=\(Int(Date().timeIntervalSince(startedAt) * 1_000)) outputCharacters=\(result.count)"
+        )
+        return result
     }
 
     /// Opens the endpoint's HTTP/TLS connection without sending user text or
@@ -187,10 +235,19 @@ public final class OpenAICompatibleClient: @unchecked Sendable {
     /// token, which keeps marked-text consumers idempotent.
     public func stream(
         messages: [AIChatMessage],
+        purpose: AIChatRequestPurpose = .standard,
         onPartialContent: @escaping @Sendable (String) async -> Void
     ) async throws -> String {
-        let request = try makeRequest(messages: messages, streaming: true)
+        let startedAt = Date()
+        let request = try makeRequest(
+            messages: messages,
+            streaming: true,
+            purpose: purpose
+        )
         let (bytes, response) = try await session.bytes(for: request)
+        let responseHeaderMilliseconds = Int(
+            Date().timeIntervalSince(startedAt) * 1_000
+        )
         guard let httpResponse = response as? HTTPURLResponse else {
             throw AIClientError.invalidHTTPResponse
         }
@@ -210,6 +267,7 @@ public final class OpenAICompatibleClient: @unchecked Sendable {
         var nonEventBody = Data()
         var lastEmittedCount = 0
         var lastEmissionTime = Date.distantPast
+        var firstContentMilliseconds: Int?
         for try await line in bytes.lines {
             try Task.checkCancellation()
             let payload: String
@@ -242,6 +300,13 @@ public final class OpenAICompatibleClient: @unchecked Sendable {
             if let delta = try OpenAICompatibleStreamParser.contentDelta(
                 from: data
             ), !delta.isEmpty {
+                if firstContentMilliseconds == nil {
+                    let elapsed = Int(Date().timeIntervalSince(startedAt) * 1_000)
+                    firstContentMilliseconds = elapsed
+                    Self.logger.notice(
+                        "AI first content purpose=\(purpose.rawValue, privacy: .public) provider=\(self.providerName, privacy: .public) responseHeadersMs=\(responseHeaderMilliseconds) firstContentMs=\(elapsed)"
+                    )
+                }
                 accumulated.append(delta)
                 let now = Date()
                 let elapsed = now.timeIntervalSince(lastEmissionTime)
@@ -272,17 +337,57 @@ public final class OpenAICompatibleClient: @unchecked Sendable {
         if lastEmittedCount != accumulated.count {
             await onPartialContent(accumulated)
         }
+        Self.logger.notice(
+            "AI request completed purpose=\(purpose.rawValue, privacy: .public) provider=\(self.providerName, privacy: .public) streaming=true responseHeadersMs=\(responseHeaderMilliseconds) firstContentMs=\(firstContentMilliseconds ?? -1) totalMs=\(Int(Date().timeIntervalSince(startedAt) * 1_000)) outputCharacters=\(result.count)"
+        )
         return result
     }
 
     public func testConnection() async throws -> String {
-        try await complete(messages: [
-            AIChatMessage(
-                role: "system",
-                content: "You are an API connection test. Reply with only OK."
-            ),
-            AIChatMessage(role: "user", content: "Reply with exactly OK."),
-        ])
+        try await complete(
+            messages: [
+                AIChatMessage(
+                    role: "system",
+                    content: "You are an API connection test. Reply with only OK."
+                ),
+                AIChatMessage(role: "user", content: "Reply with exactly OK."),
+            ],
+            purpose: .connectionTest
+        )
+    }
+
+    private var providerName: String {
+        configuration.provider?.rawValue ?? "compatible"
+    }
+
+    private func requestTuning(
+        for purpose: AIChatRequestPurpose
+    ) -> AIChatRequestTuning {
+        let disablesThinking = configuration.provider == .deepSeek
+            && purpose != .standard
+        switch purpose {
+        case .standard:
+            return AIChatRequestTuning()
+        case .candidate:
+            return AIChatRequestTuning(
+                maxTokens: 128,
+                temperature: 0,
+                usesJSONResponse: configuration.provider == .deepSeek,
+                disablesThinking: disablesThinking
+            )
+        case .translation:
+            return AIChatRequestTuning(
+                maxTokens: 256,
+                temperature: 0.1,
+                disablesThinking: disablesThinking
+            )
+        case .connectionTest:
+            return AIChatRequestTuning(
+                maxTokens: 8,
+                temperature: 0,
+                disablesThinking: disablesThinking
+            )
+        }
     }
 }
 
@@ -440,19 +545,56 @@ public enum AICandidateGenerator {
         localCandidates: [String],
         suggestionCount: Int
     ) -> [AIChatMessage] {
+        messages(
+            context: AICandidateRequestContext(
+                pinyin: pinyin,
+                localCandidates: localCandidates,
+                allowedFuzzyPairs: [
+                    "z/zh", "c/ch", "s/sh", "n/l", "f/h",
+                    "an/ang", "en/eng", "in/ing",
+                ],
+                allowsInitialAbbreviation: true
+            ),
+            suggestionCount: suggestionCount
+        )
+    }
+
+    public static func messages(
+        context: AICandidateRequestContext,
+        suggestionCount: Int
+    ) -> [AIChatMessage] {
         let count = min(max(suggestionCount, 1), 9)
-        let segments = pinyin
+        let segments = context.pinyin
             .split(whereSeparator: { $0 == " " || $0 == "'" })
             .map(String.init)
-        let payload: [String: Any] = [
+        var payload: [String: Any] = [
             "task": "infer_intended_simplified_chinese",
-            "pinyin": String(pinyin.prefix(120)),
+            "pinyin": String(context.pinyin.prefix(120)),
             "pinyin_segments": Array(segments.prefix(24)),
-            "local_candidates": Array(localCandidates.prefix(9)),
+            "local_candidates": Array(context.localCandidates.prefix(9)),
             "suggestion_count": count,
-            "allow_one_common_fuzzy_pinyin_correction": true,
+            "allowed_fuzzy_pairs": Array(context.allowedFuzzyPairs.prefix(16)),
+            "allow_initial_abbreviation": context.allowsInitialAbbreviation,
+            "require_full_syllable_coverage": segments.count > 1,
+            "entity_domains": [
+                "places", "brands", "people", "plants", "animals",
+                "foods", "medicines", "organizations", "technology",
+            ],
             "avoid_unrequested_continuation": true,
         ]
+        if let previousText = context.previousText, !previousText.isEmpty {
+            payload["previous_text"] = String(previousText.suffix(40))
+        }
+        if !context.feedback.preferredCandidates.isEmpty {
+            payload["previously_selected"] = Array(
+                context.feedback.preferredCandidates.prefix(4)
+            )
+        }
+        if !context.feedback.rejectedCandidates.isEmpty {
+            payload["previously_rejected"] = Array(
+                context.feedback.rejectedCandidates.prefix(4)
+            )
+        }
         let payloadData = try? JSONSerialization.data(
             withJSONObject: payload,
             options: [.sortedKeys]
@@ -465,16 +607,17 @@ public enum AICandidateGenerator {
             AIChatMessage(
                 role: "system",
                 content: """
-                你是中文拼音输入法的“意图纠错候选器”。返回用户此刻最可能想输入的简体中文，不要机械地逐音节拼字。\
-                按以下优先级决策：\
-                1. 先按 pinyin_segments 逐段判断，优先给出音节数相当的常用词、固定搭配、人名、地名或作品专名；不要把专名机械拆成几个生僻单字。\
-                2. 自然度、常用度和语义合理性优先于字母完全一致。拼音无声调，可含空格、未输完音节或一处常见模糊音/误按。\
-                3. 只有在能得到明显更常用、更自然的表达时，才允许纠正一处模糊音，例如 yin/ying、in/ing、en/eng、z/zh、c/ch、s/sh、l/n。不得改动多个音节或生成无关内容。\
-                4. local_candidates 是基础引擎的噪声参考，可用于判断分词和长度，但可能很不自然。若其中已有明显正确的常用表达，应直接选它；否则给出更好的新候选。\
-                5. 长度应与当前拼音进度相当；输入尚未完成时可返回自然的半句，不要凭空续写整句。\
-                校准例：fu di mo 应判断为“伏地魔”；ying wei da + [应为打,应为大] 应判断为“因为大”；wei shen m 应判断为“为什么”。\
-                按 suggestion_count 返回结果；置信不足时宁可返回保守的常用候选。\
-                只输出 JSON 对象，格式必须是 {\"suggestions\":[\"候选1\",\"候选2\"]}。\
+                你是中文拼音输入法的意图候选器，只预测当前要上屏的简体中文，不续写。\
+                pinyin_segments 决定发音和大致字数；previous_text 只提供光标前的短语境。\
+                local_candidates 只是可能包含同音误判、截断或逐字拼凑的线索，不是标准答案。先独立检查常用词、固定搭配和稳定实体；实体范围包括地名、商场/品牌/产品/人名，以及植物、动物、食品、药品、组织和技术名称。低频但确定的完整词优先于高频字的生硬组合。\
+                第一个结果必须是你判断的最优结果。若存在同样自然、且更符合语境的不同候选，可优先给出；但 local_candidates 第一项已经是稳定常用词时，必须直接重复确认它，绝不能为了显得不同而生造同音词。\
+                require_full_syllable_coverage 为 true 时，必须覆盖每个 pinyin_segments，通常每个完整音节对应一个汉字；不得漏掉尾部音节、只返回前缀或为了避开第一候选而缩短词语。\
+                只允许 allowed_fuzzy_pairs 中的一处模糊音；allow_initial_abbreviation 为 true 时才允许 xz→现在等常用简拼。\
+                previously_selected 是强偏好，previously_rejected 是负反馈，但语境优先。\
+                禁止寒暄、解释、续句、添字或输出拼音。\
+                校准：luo bo + [萝卜,罗,落]→萝卜；wan xiang cheng + [万象成,玩想成]→万象城；san wei kui + [三位亏,三位,三维]→散尾葵；hui xi niu + [会犀牛,会,回]→灰犀牛；fu di mo→伏地魔；ying wei da→因为大；wei shen m→为什么。\
+                生成 suggestion_count 个候选；当数量大于 1 且有合理选项时，至少一个不同于 local_candidates 第一项。数量为 1 时只返回最优结果，不为凑差异而改词。如实给出 0...1 的 confidence。kind 只能是 context、entity、local、fuzzy、literal。每个候选同时给出 gloss：只保留最常用的一项简短英文释义，不写词典元数据、拉丁学名或多个备选。\
+                只输出 JSON：{\"suggestions\":[{\"text\":\"候选1\",\"gloss\":\"short meaning\",\"confidence\":0.95,\"kind\":\"context\"}]}。\
                 不要解释，不要 Markdown，不要返回拼音本身。
                 """
             ),
@@ -486,17 +629,214 @@ public enum AICandidateGenerator {
         from response: String,
         limit: Int
     ) throws -> [String] {
-        let result = AIStringListParser.values(
-            from: response,
-            keys: ["suggestions", "candidates"],
-            limit: min(max(limit, 1), 9),
-            maximumLength: 80,
-            requiresCJK: true
-        )
+        let result = parsedSuggestions(from: response, limit: limit)
+            .map(\.text)
         guard !result.isEmpty else {
             throw AIClientError.emptySuggestions
         }
         return result
+    }
+
+    public static func rankedSuggestions(
+        from response: String,
+        context: AICandidateRequestContext,
+        excluding excludedCandidates: [String] = [],
+        limit: Int
+    ) throws -> [String] {
+        try rankedCandidateSuggestions(
+            from: response,
+            context: context,
+            excluding: excludedCandidates,
+            limit: limit
+        ).map(\.text)
+    }
+
+    public static func rankedCandidateSuggestions(
+        from response: String,
+        context: AICandidateRequestContext,
+        excluding excludedCandidates: [String] = [],
+        limit: Int
+    ) throws -> [AICandidateSuggestion] {
+        let parsed = parsedSuggestions(from: response, limit: 9)
+        let ranked = AICandidateRankingPolicy.rankedSuggestions(
+            parsed,
+            for: context,
+            excluding: excludedCandidates,
+            limit: min(max(limit, 1), 9)
+        )
+        guard !ranked.isEmpty else {
+            throw AIClientError.emptySuggestions
+        }
+        return ranked
+    }
+
+    /// Extracts only fully closed `text` strings from an incomplete streamed
+    /// JSON response. Structural JSON may still be unfinished, so this never
+    /// attempts to display a half token. The normal ranking policy remains the
+    /// final gate before a preview can enter the AI candidate slot.
+    public static func streamableRankedSuggestions(
+        from partialResponse: String,
+        context: AICandidateRequestContext,
+        excluding excludedCandidates: [String] = [],
+        limit: Int
+    ) -> [String] {
+        let pattern = #"\"text\"\s*:\s*(\"(?:\\.|[^\"\\])*\")"#
+        guard let expression = try? NSRegularExpression(pattern: pattern) else {
+            return []
+        }
+        let source = partialResponse as NSString
+        let range = NSRange(location: 0, length: source.length)
+        let suggestions = expression.matches(in: partialResponse, range: range)
+            .compactMap { match -> AICandidateSuggestion? in
+                guard match.numberOfRanges > 1 else { return nil }
+                let literal = source.substring(with: match.range(at: 1))
+                guard
+                    let data = "{\"value\":\(literal)}".data(using: .utf8),
+                    let object = try? JSONSerialization.jsonObject(with: data)
+                        as? [String: Any],
+                    let text = object["value"] as? String
+                else {
+                    return nil
+                }
+                return AICandidateSuggestion(text: text, confidence: 0.5)
+            }
+        return AICandidateRankingPolicy.rank(
+            suggestions,
+            for: context,
+            excluding: excludedCandidates,
+            limit: limit
+        )
+    }
+
+    /// Extracts fully closed candidate objects as soon as both the Chinese
+    /// text and its gloss have streamed in. This lets the candidate row and
+    /// translation appear together without waiting for the outer JSON object
+    /// or the SSE stream to finish.
+    public static func streamableRankedCandidateSuggestions(
+        from partialResponse: String,
+        context: AICandidateRequestContext,
+        excluding excludedCandidates: [String] = [],
+        limit: Int
+    ) -> [AICandidateSuggestion] {
+        let pattern = #"\{[^{}]*\"text\"\s*:\s*\"(?:\\.|[^\"\\])*\"[^{}]*\"gloss\"\s*:\s*\"(?:\\.|[^\"\\])*\"[^{}]*\}"#
+        guard let expression = try? NSRegularExpression(pattern: pattern) else {
+            return []
+        }
+        let source = partialResponse as NSString
+        let range = NSRange(location: 0, length: source.length)
+        let suggestions = expression.matches(in: partialResponse, range: range)
+            .compactMap { match -> AICandidateSuggestion? in
+                let objectText = source.substring(with: match.range)
+                guard
+                    let data = objectText.data(using: .utf8),
+                    let object = try? JSONSerialization.jsonObject(with: data)
+                        as? [String: Any],
+                    let text = object["text"] as? String,
+                    let rawGloss = object["gloss"] as? String
+                else {
+                    return nil
+                }
+                let gloss = rawGloss.trimmingCharacters(
+                    in: .whitespacesAndNewlines
+                )
+                guard !gloss.isEmpty else { return nil }
+                return AICandidateSuggestion(
+                    text: text,
+                    confidence: (object["confidence"] as? NSNumber)?
+                        .doubleValue ?? 0.5,
+                    kind: object["kind"] as? String,
+                    gloss: String(gloss.prefix(80))
+                )
+            }
+        return AICandidateRankingPolicy.rankedSuggestions(
+            suggestions,
+            for: context,
+            excluding: excludedCandidates,
+            limit: limit
+        )
+    }
+
+    private static func parsedSuggestions(
+        from response: String,
+        limit: Int
+    ) -> [AICandidateSuggestion] {
+        let maximum = min(max(limit, 1), 9)
+        let normalized = response
+            .replacingOccurrences(of: "```json", with: "")
+            .replacingOccurrences(of: "```JSON", with: "")
+            .replacingOccurrences(of: "```", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        var values: [AICandidateSuggestion] = []
+        if
+            let start = normalized.firstIndex(of: "{"),
+            let end = normalized.lastIndex(of: "}"),
+            start <= end,
+            let data = String(normalized[start...end]).data(using: .utf8),
+            let object = try? JSONSerialization.jsonObject(with: data)
+                as? [String: Any]
+        {
+            let rawValues = (object["suggestions"] ?? object["candidates"])
+            if let strings = rawValues as? [String] {
+                values = strings.map {
+                    AICandidateSuggestion(text: $0, confidence: 0.5)
+                }
+            } else if let objects = rawValues as? [[String: Any]] {
+                values = objects.compactMap { object in
+                    guard let text = object["text"] as? String else {
+                        return nil
+                    }
+                    let confidence = (object["confidence"] as? NSNumber)?
+                        .doubleValue ?? 0.5
+                    return AICandidateSuggestion(
+                        text: text,
+                        confidence: confidence,
+                        kind: object["kind"] as? String,
+                        gloss: object["gloss"] as? String
+                    )
+                }
+            }
+        }
+
+        if values.isEmpty {
+            values = AIStringListParser.values(
+                from: response,
+                keys: ["suggestions", "candidates"],
+                limit: maximum,
+                maximumLength: 80,
+                requiresCJK: true
+            ).map {
+                AICandidateSuggestion(text: $0, confidence: 0.5)
+            }
+        }
+
+        var seen = Set<String>()
+        return Array(values.compactMap { suggestion in
+            let text = suggestion.text.trimmingCharacters(
+                in: .whitespacesAndNewlines
+            )
+            let key = TranslationTextNormalizer.key(text)
+            guard
+                !key.isEmpty,
+                text.count <= 80,
+                text.unicodeScalars.contains(where: isHan),
+                seen.insert(key).inserted
+            else {
+                return nil
+            }
+            return AICandidateSuggestion(
+                text: text,
+                confidence: suggestion.confidence,
+                kind: suggestion.kind,
+                gloss: suggestion.gloss
+            )
+        }.prefix(maximum))
+    }
+
+    private static func isHan(_ scalar: UnicodeScalar) -> Bool {
+        (0x3400...0x4DBF).contains(scalar.value)
+            || (0x4E00...0x9FFF).contains(scalar.value)
+            || (0x20000...0x2FA1F).contains(scalar.value)
     }
 }
 
@@ -826,14 +1166,14 @@ public enum AICandidateMerger {
             guard !key.isEmpty, seen.insert(key).inserted else {
                 continue
             }
-
             let title = item.badge.isEmpty
                 ? normalizedText
                 : "\(item.badge) \(normalizedText)"
             let candidate: AIMergedCandidate
-            // Values before the requested AI slot are protected. A matching
-            // later local value may move into the slot while retaining its
-            // local source so selecting it can still train the user lexicon.
+            // Values before the requested AI slot are protected. If AI agrees
+            // with the first local value, insert a marked generated duplicate
+            // instead of discarding that useful confirmation. A matching later
+            // local value may still move into the slot and retain its source.
             let protectedCount = min(requestedIndex + insertedCount, values.count)
             if let existingValueIndex = values.indices.first(where: { index in
                 guard index >= protectedCount else { return false }
@@ -955,4 +1295,33 @@ private struct ChatCompletionRequest: Encodable {
     let model: String
     let messages: [AIChatMessage]
     let stream: Bool?
+    let maxTokens: Int?
+    let temperature: Double?
+    let responseFormat: ChatResponseFormat?
+    let thinking: ChatThinkingControl?
+
+    enum CodingKeys: String, CodingKey {
+        case model
+        case messages
+        case stream
+        case maxTokens = "max_tokens"
+        case temperature
+        case responseFormat = "response_format"
+        case thinking
+    }
+}
+
+private struct ChatResponseFormat: Encodable {
+    let type: String
+}
+
+private struct ChatThinkingControl: Encodable {
+    let type: String
+}
+
+private struct AIChatRequestTuning {
+    var maxTokens: Int?
+    var temperature: Double?
+    var usesJSONResponse = false
+    var disablesThinking = false
 }

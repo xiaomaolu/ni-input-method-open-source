@@ -40,6 +40,28 @@ import Testing
     }
 }
 
+@Test func insecureRemoteEndpointIsRejectedButLoopbackIsAllowed() throws {
+    let remote = AIServiceConfiguration(
+        endpoint: "http://example.com/v1",
+        model: "model",
+        apiKey: "secret"
+    )
+    #expect(throws: AIClientError.insecureEndpoint) {
+        try remote.validate()
+    }
+
+    let local = AIServiceConfiguration(
+        endpoint: "http://127.0.0.1:11434/v1",
+        model: "model",
+        apiKey: "",
+        requiresAPIKey: false
+    )
+    #expect(
+        try local.validatedEndpointURL().absoluteString
+            == "http://127.0.0.1:11434/v1/chat/completions"
+    )
+}
+
 @Test func requestUsesBearerAuthenticationAndChatMessages() throws {
     let client = OpenAICompatibleClient(
         configuration: AIServiceConfiguration(
@@ -61,8 +83,62 @@ import Testing
     )
     #expect(object["model"] as? String == "test-model")
     #expect(object["stream"] == nil)
+    #expect(object["thinking"] == nil)
+    #expect(object["max_tokens"] == nil)
     let messages = try #require(object["messages"] as? [[String: String]])
     #expect(messages.first?["content"] == "hello")
+}
+
+@Test func deepSeekCandidateRequestUsesLowLatencyMode() throws {
+    let client = OpenAICompatibleClient(
+        configuration: AIServiceConfiguration(
+            endpoint: "https://api.deepseek.com/chat/completions",
+            model: "deepseek-v4-flash",
+            apiKey: "test-key",
+            provider: .deepSeek
+        )
+    )
+
+    let request = try client.makeRequest(
+        messages: [AIChatMessage(role: "user", content: "ni hao")],
+        streaming: true,
+        purpose: .candidate
+    )
+    let body = try #require(request.httpBody)
+    let object = try #require(
+        JSONSerialization.jsonObject(with: body) as? [String: Any]
+    )
+    #expect(object["stream"] as? Bool == true)
+    #expect(object["max_tokens"] as? Int == 128)
+    #expect((object["temperature"] as? NSNumber)?.doubleValue == 0)
+    #expect(
+        (object["thinking"] as? [String: String])?["type"] == "disabled"
+    )
+    #expect(
+        (object["response_format"] as? [String: String])?["type"]
+            == "json_object"
+    )
+}
+
+@Test func compatibleCandidateRequestDoesNotReceiveDeepSeekOnlyFields() throws {
+    let client = OpenAICompatibleClient(
+        configuration: AIServiceConfiguration(
+            endpoint: "https://example.com/v1",
+            model: "fast-model",
+            apiKey: "test-key",
+            provider: .custom
+        )
+    )
+    let request = try client.makeRequest(
+        messages: [AIChatMessage(role: "user", content: "ni hao")],
+        purpose: .candidate
+    )
+    let body = try #require(request.httpBody)
+    let object = try #require(
+        JSONSerialization.jsonObject(with: body) as? [String: Any]
+    )
+    #expect(object["thinking"] == nil)
+    #expect(object["response_format"] == nil)
 }
 
 @Test func streamingRequestUsesSSEAndStreamFlag() throws {
@@ -155,18 +231,33 @@ import Testing
 }
 
 @Test func candidatePromptPrioritizesNaturalIntentAndFuzzyCorrection() throws {
-    let messages = AICandidateGenerator.messages(
+    let context = AICandidateRequestContext(
         pinyin: "ying wei da",
         localCandidates: ["应为打", "应为大", "应为"],
-        suggestionCount: 1
+        previousText: "我没去是",
+        feedback: AICandidateFeedbackSnapshot(
+            preferredCandidates: ["因为大"],
+            rejectedCandidates: ["应为打"]
+        ),
+        allowedFuzzyPairs: ["in/ing", "en/eng"],
+        allowsInitialAbbreviation: true
+    )
+    let messages = AICandidateGenerator.messages(
+        context: context,
+        suggestionCount: 3
     )
     let systemPrompt = try #require(messages.first?.content)
-    #expect(systemPrompt.contains("自然度、常用度和语义合理性优先"))
-    #expect(systemPrompt.contains("yin/ying"))
-    #expect(systemPrompt.contains("基础引擎的噪声参考"))
+    #expect(systemPrompt.contains("只预测当前要上屏"))
+    #expect(systemPrompt.contains("allowed_fuzzy_pairs"))
+    #expect(systemPrompt.contains("不是标准答案"))
     #expect(systemPrompt.contains("因为大"))
     #expect(systemPrompt.contains("伏地魔"))
-    #expect(systemPrompt.contains("不要凭空续写整句"))
+    #expect(systemPrompt.contains("万象城"))
+    #expect(systemPrompt.contains("luo bo"))
+    #expect(systemPrompt.contains("gloss"))
+    #expect(systemPrompt.contains("禁止寒暄、解释、续句"))
+    #expect(systemPrompt.contains("entity"))
+    #expect(systemPrompt.contains("confidence"))
 
     let payload = try #require(messages.last?.content.data(using: .utf8))
     let object = try #require(
@@ -178,21 +269,356 @@ import Testing
         object["pinyin_segments"] as? [String]
             == ["ying", "wei", "da"]
     )
-    #expect(object["suggestion_count"] as? Int == 1)
+    #expect(object["suggestion_count"] as? Int == 3)
     #expect(
-        object["allow_one_common_fuzzy_pinyin_correction"] as? Bool == true
+        object["allowed_fuzzy_pairs"] as? [String]
+            == ["in/ing", "en/eng"]
     )
+    #expect(object["allow_initial_abbreviation"] as? Bool == true)
+    #expect(object["require_full_syllable_coverage"] as? Bool == true)
+    #expect((object["entity_domains"] as? [String])?.contains("plants") == true)
+    #expect(object["previous_text"] as? String == "我没去是")
+    #expect(object["previously_selected"] as? [String] == ["因为大"])
+    #expect(object["previously_rejected"] as? [String] == ["应为打"])
     #expect(
         object["local_candidates"] as? [String]
             == ["应为打", "应为大", "应为"]
     )
 }
 
+@Test func candidateResultCarriesItsCompactGloss() throws {
+    let response = #"{"suggestions":[{"text":"灰犀牛","gloss":"gray rhino","confidence":0.93,"kind":"context"}]}"#
+    let context = AICandidateRequestContext(
+        pinyin: "hui xi niu",
+        localCandidates: ["会犀牛", "会", "回"]
+    )
+
+    let result = try #require(
+        AICandidateGenerator.rankedCandidateSuggestions(
+            from: response,
+            context: context,
+            limit: 1
+        ).first
+    )
+    #expect(result.text == "灰犀牛")
+    #expect(result.gloss == "gray rhino")
+    #expect(result.confidence == 0.93)
+}
+
+@Test func naturalnessPolicyConfirmsKnownWordInsteadOfFabricatingName() {
+    let context = AICandidateRequestContext(
+        pinyin: "luo bo",
+        localCandidates: ["萝卜", "罗", "落"]
+    )
+    #expect(
+        !AICandidateNaturalnessPolicy.shouldUse(
+            AICandidateSuggestion(
+                text: "罗波",
+                confidence: 0.99,
+                kind: "entity",
+                gloss: "Luo Bo"
+            ),
+            for: context,
+            firstLocalCandidateIsEstablished: true,
+            suggestionIsEstablished: false
+        )
+    )
+    #expect(
+        AICandidateNaturalnessPolicy.shouldUse(
+            AICandidateSuggestion(
+                text: "萝卜",
+                confidence: 0.86,
+                kind: "local",
+                gloss: "radish"
+            ),
+            for: context,
+            firstLocalCandidateIsEstablished: true,
+            suggestionIsEstablished: true
+        )
+    )
+}
+
+@Test func weakNovelCandidateIsNotAdmittedToPersistentCache() {
+    let context = AICandidateRequestContext(
+        pinyin: "hui xi niu",
+        localCandidates: ["会犀牛", "会", "回"]
+    )
+    #expect(
+        !AICandidateRankingPolicy.isCacheWorthy(
+            AICandidateSuggestion(
+                text: "灰犀牛",
+                confidence: 0.61,
+                kind: "context"
+            ),
+            for: context
+        )
+    )
+    #expect(
+        AICandidateRankingPolicy.isCacheWorthy(
+            AICandidateSuggestion(
+                text: "灰犀牛",
+                confidence: 0.93,
+                kind: "context"
+            ),
+            for: context
+        )
+    )
+}
+
+@Test func fullPinyinCandidateCannotDropTrailingSyllables() throws {
+    let response = #"{"suggestions":[{"text":"三位","confidence":0.99,"kind":"local"},{"text":"散尾葵","confidence":0.91,"kind":"entity"},{"text":"三维亏","confidence":0.60,"kind":"literal"}]}"#
+    let context = AICandidateRequestContext(
+        pinyin: "san wei kui",
+        localCandidates: ["三位亏", "三位", "三维"]
+    )
+
+    #expect(!AICandidateRankingPolicy.isPlausible("三位", for: context))
+    #expect(AICandidateRankingPolicy.isPlausible("散尾葵", for: context))
+    #expect(
+        try AICandidateGenerator.rankedSuggestions(
+            from: response,
+            context: context,
+            excluding: ["三位亏"],
+            limit: 1
+        ) == ["散尾葵"]
+    )
+}
+
+@Test func entityCorrectionDoesNotCopyTheFirstLocalHomophone() throws {
+    let response = #"{"suggestions":[{"text":"万象成","confidence":0.99,"kind":"local"},{"text":"万象城","confidence":0.88,"kind":"entity"},{"text":"玩想成","confidence":0.60,"kind":"literal"}]}"#
+    let context = AICandidateRequestContext(
+        pinyin: "wan xiang cheng",
+        localCandidates: ["万象成", "玩想成", "万象"]
+    )
+
+    #expect(
+        try AICandidateGenerator.rankedSuggestions(
+            from: response,
+            context: context,
+            excluding: ["万象成"],
+            limit: 1
+        ) == ["万象城"]
+    )
+    #expect(AICandidateLatencyPolicy.debounceNanoseconds == 90_000_000)
+}
+
+@Test func structuredCandidateResponseIsParsedAndLocallyReranked() throws {
+    let response = #"{"suggestions":[{"text":"应为打","confidence":0.20,"kind":"local"},{"text":"因为大","confidence":0.96,"kind":"context"},{"text":"应为大","confidence":0.70,"kind":"literal"}]}"#
+    let context = AICandidateRequestContext(
+        pinyin: "ying wei da",
+        localCandidates: ["应为打", "应为大"]
+    )
+
+    #expect(
+        try AICandidateGenerator.rankedSuggestions(
+            from: response,
+            context: context,
+            limit: 2
+        ) == ["因为大", "应为大"]
+    )
+}
+
+@Test func completedCandidateCanBeUsedBeforeStreamedJSONFinishes() {
+    let partial = #"{"suggestions":[{"text":"万象城","confidence":0.92},{"text":"万象"#
+    let context = AICandidateRequestContext(
+        pinyin: "wan xiang cheng",
+        localCandidates: ["万象成", "玩想成"]
+    )
+
+    #expect(
+        AICandidateGenerator.streamableRankedSuggestions(
+            from: partial,
+            context: context,
+            excluding: ["万象成"],
+            limit: 1
+        ) == ["万象城"]
+    )
+}
+
+@Test func candidateAndGlossCanAppearBeforeOuterJSONFinishes() throws {
+    let partial = #"{"suggestions":[{"text":"万象城","gloss":"MixC mall","confidence":0.92,"kind":"entity"},{"text":"万象"#
+    let context = AICandidateRequestContext(
+        pinyin: "wan xiang cheng",
+        localCandidates: ["万象成", "玩想成"]
+    )
+
+    let suggestion = try #require(
+        AICandidateGenerator.streamableRankedCandidateSuggestions(
+            from: partial,
+            context: context,
+            excluding: ["万象成"],
+            limit: 1
+        ).first
+    )
+    #expect(suggestion.text == "万象城")
+    #expect(suggestion.gloss == "MixC mall")
+    #expect(suggestion.kind == "entity")
+    #expect(suggestion.confidence == 0.92)
+}
+
+@Test func synchronizedCandidatePreviewWaitsForGloss() {
+    let context = AICandidateRequestContext(
+        pinyin: "wan xiang cheng",
+        localCandidates: ["万象成"]
+    )
+    #expect(
+        AICandidateGenerator.streamableRankedCandidateSuggestions(
+            from: #"{"suggestions":[{"text":"万象城","confidence":0.92}"#,
+            context: context,
+            limit: 1
+        ).isEmpty
+    )
+}
+
+@Test func incompleteOrExcludedStreamCandidateIsNotPreviewed() {
+    let context = AICandidateRequestContext(
+        pinyin: "wan xiang cheng",
+        localCandidates: ["万象成"]
+    )
+    #expect(
+        AICandidateGenerator.streamableRankedSuggestions(
+            from: #"{"suggestions":[{"text":"万象"#,
+            context: context,
+            excluding: ["万象成"],
+            limit: 1
+        ).isEmpty
+    )
+    #expect(
+        AICandidateGenerator.streamableRankedSuggestions(
+            from: #"{"suggestions":[{"text":"万象成","confidence":0.9}"#,
+            context: context,
+            excluding: ["万象成"],
+            limit: 1
+        ).isEmpty
+    )
+}
+
+@Test func userInitiatedTranslationDoesNotRequireAutomaticEnrichment() {
+    #expect(
+        AITranslationNetworkPolicy.allowsRemoteRequest(
+            aiAllowed: true,
+            automaticEnrichmentEnabled: false,
+            purpose: .userInitiated
+        )
+    )
+    #expect(
+        !AITranslationNetworkPolicy.allowsRemoteRequest(
+            aiAllowed: true,
+            automaticEnrichmentEnabled: false,
+            purpose: .automaticEnrichment
+        )
+    )
+    #expect(
+        !AITranslationNetworkPolicy.allowsRemoteRequest(
+            aiAllowed: false,
+            automaticEnrichmentEnabled: true,
+            purpose: .userInitiated
+        )
+    )
+}
+
+@Test func cancelledURLRequestIsNotARealTranslationFailure() {
+    #expect(AIClientCancellationPolicy.isCancellation(CancellationError()))
+    #expect(AIClientCancellationPolicy.isCancellation(URLError(.cancelled)))
+    #expect(!AIClientCancellationPolicy.isCancellation(URLError(.timedOut)))
+}
+
+@Test func bundledDictionaryTranslatesCosplayOffline() throws {
+    let repositoryRoot = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+    let dictionary = try LocalTranslationDictionary(
+        contentsOf: repositoryRoot
+            .appendingPathComponent("resources/LocalTranslationDictionary.json")
+    )
+    #expect(dictionary.curatedSuggestions(for: "cosplay").first == "角色扮演")
+}
+
+@Test func candidateFeedbackCanOverrideAnOverconfidentRejectedResult() throws {
+    let response = #"{"suggestions":[{"text":"应为打","confidence":0.99,"kind":"local"},{"text":"因为大","confidence":0.45,"kind":"context"}]}"#
+    let context = AICandidateRequestContext(
+        pinyin: "ying wei da",
+        localCandidates: ["应为打"],
+        feedback: AICandidateFeedbackSnapshot(
+            preferredCandidates: ["因为大"],
+            rejectedCandidates: ["应为打"]
+        )
+    )
+
+    #expect(
+        try AICandidateGenerator.rankedSuggestions(
+            from: response,
+            context: context,
+            limit: 1
+        ) == ["因为大"]
+    )
+}
+
+@Test func implausiblyLongCandidateContinuationIsRejected() throws {
+    let response = #"{"suggestions":[{"text":"你好今天天气真不错","confidence":0.99,"kind":"context"},{"text":"你好","confidence":0.70,"kind":"literal"}]}"#
+    let context = AICandidateRequestContext(
+        pinyin: "ni hao",
+        localCandidates: ["你好"]
+    )
+
+    #expect(
+        try AICandidateGenerator.rankedSuggestions(
+            from: response,
+            context: context,
+            limit: 1
+        ) == ["你好"]
+    )
+}
+
+@Test func candidateContextUsesOnlyTheRecentShortSentence() {
+    #expect(
+        AICandidateContextPolicy.previousText(
+            in: "前面的内容已经结束。现在正在输入这一句"
+        ) == "现在正在输入这一句"
+    )
+    #expect(
+        AICandidateContextPolicy.previousText(
+            in: String(repeating: "中", count: 60)
+        )?.count == 40
+    )
+    #expect(AICandidateContextPolicy.previousText(in: "。！？") == nil)
+}
+
+@Test func candidateFeedbackPersistsAndCanBeCleared() throws {
+    let directory = FileManager.default.temporaryDirectory
+        .appendingPathComponent(UUID().uuidString, isDirectory: true)
+    let fileURL = directory.appendingPathComponent("AICandidateFeedback.json")
+    defer { try? FileManager.default.removeItem(at: directory) }
+
+    let store = AICandidateFeedbackStore(fileURL: fileURL)
+    store.recordSelection(composition: "ying wei da", candidate: "因为大")
+    store.recordSelection(composition: "ying wei da", candidate: "因为大")
+    store.recordRejections(
+        composition: "ying wei da",
+        candidates: ["应为打"]
+    )
+
+    let reloaded = AICandidateFeedbackStore(fileURL: fileURL)
+    #expect(
+        reloaded.snapshot(for: "yingweida").preferredCandidates
+            == ["因为大"]
+    )
+    #expect(
+        reloaded.snapshot(for: "ying wei da").rejectedCandidates
+            == ["应为打"]
+    )
+
+    reloaded.removeAll()
+    #expect(reloaded.snapshot(for: "ying wei da") == .empty)
+    #expect(!FileManager.default.fileExists(atPath: fileURL.path))
+}
+
 @Test func aiCandidateCachePersistsAcrossStoreInstances() throws {
     let directory = FileManager.default.temporaryDirectory
         .appendingPathComponent(UUID().uuidString, isDirectory: true)
     let fileURL = directory.appendingPathComponent("AICandidateCache.json")
-    let signature = "intent-v3\u{1f}model\u{1f}fu di mo"
+    let signature = "intent-v4\u{1f}model\u{1f}fu di mo"
 
     let first = AICandidateCacheStore(
         fileURL: fileURL,
@@ -205,6 +631,12 @@ import Testing
         maximumRecordCount: 2
     )
     #expect(reloaded.candidate(for: signature) == "伏地魔")
+    #expect(
+        reloaded.candidate(
+            for: signature,
+            now: Date().addingTimeInterval(15 * 24 * 60 * 60)
+        ) == nil
+    )
 }
 
 @Test func emptyStructuredCandidateResponseIsRejected() {
@@ -309,7 +741,7 @@ import Testing
     #expect(merged[1].source == .local(index: 2))
 }
 
-@Test func fixedSecondAISlotNeverDisplacesFirstLocalCandidate() {
+@Test func fixedSecondAISlotCanConfirmFirstLocalCandidate() {
     let merged = AICandidateMerger.merge(
         localCandidates: ["你好", "你号", "拟好"],
         generated: "你好",
@@ -365,7 +797,7 @@ import Testing
     #expect(dictionary.suggestions(for: "HELLO") == ["你好"])
 }
 
-@Test func compactGlossaryProvidesForwardOnlyOfflineFallback() throws {
+@Test func compactGlossaryProvidesForwardAndExactReverseFallback() throws {
     let dictionary = try LocalTranslationDictionary(
         data: Data(#"[{"source":"你好","targets":["hello"]}]"#.utf8),
         forwardGlossaryData: Data(
@@ -382,7 +814,21 @@ import Testing
         dictionary.fallbackSuggestions(for: "登录")
             == ["to register · to log in"]
     )
-    #expect(dictionary.suggestions(for: "to register").isEmpty)
+    #expect(dictionary.suggestions(for: "to register") == ["登录"])
+}
+
+@Test func bundledGlossaryAlsoProvidesALocalEnglishVocabulary() throws {
+    let dictionary = try LocalTranslationDictionary(
+        data: Data("[]".utf8),
+        forwardGlossaryData: Data(
+            "保险\tinsurance · to insure\n谷歌\tGoogle, Internet company\n".utf8
+        )
+    )
+
+    #expect(dictionary.curatedSuggestions(for: "insurance") == ["保险"])
+    #expect(dictionary.containsEnglishWord("insurance"))
+    #expect(dictionary.containsEnglishWord("Google"))
+    #expect(!dictionary.containsEnglishWord("ceshi"))
 }
 
 @Test func translationMemoryPersistsAndRanksSelections() throws {

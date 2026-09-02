@@ -41,20 +41,29 @@ misses into one request, caches successes, and applies a short negative-cache
 cooldown to failures. Every new composition key cancels the previous task, and
 results are applied only when both the request ID and composition still match.
 
-Automatic AI candidate generation is separately opt-in and debounced. The
-result occupies one configured slot (second by default), is marked with the Ni
-badge, and does not affect local order if it is late or fails. A duplicate keeps
-its original Rime identity so selection still follows local learning. Tab is an
-explicit refresh path. Shift+Tab only expands translation alternatives for the
+Automatic AI candidate generation is separately opt-in and debounced. Each
+request asks for three structured suggestions with confidence metadata. The
+AIIMEAI target rejects implausible continuations, then deterministically reranks
+the suggestions using local candidates and pinyin-scoped selection feedback;
+only the winning result occupies the fixed second slot. A duplicate keeps its
+original Rime identity so selection still follows local learning. The request
+uses only the fuzzy pairs enabled by the selected pinyin mode. When explicitly
+selected in settings, it may also include the recent short sentence before the
+caret (up to 40 characters); this context is never persisted. Tab is an explicit
+refresh path. Shift+Tab only expands translation alternatives for the
 highlighted candidate; neither shortcut is required for ordinary bilingual
 comments.
 
-English recognition is also outside the network path. The Swift host normalizes
-spaces and apostrophes in the current Rime preedit, consults the bundled
-bilingual dictionary, and falls back to `NSSpellChecker` validation. Its display
-candidate retains an explicit source mapping, so numeric selection, arrows,
-Space, and quick send cannot accidentally commit the Rime candidate displaced
-by the inserted English word.
+English recognition is also outside the network path. A pure policy layer keeps
+the raw case and recognizes contractions, abbreviations, digits, and hyphens;
+the host consults the bundled bilingual dictionary and `NSSpellChecker` for
+validation and a bounded spelling correction. An unambiguous English token
+enters direct-English mode with the original text in slot 1 and pauses automatic
+Chinese AI generation. Ambiguous pinyin/English tokens remain supplemental so
+`can`, `fan`, and `men` cannot displace the local Chinese first candidate. The
+display candidate retains an explicit source mapping. Space commits a literal
+trailing space, Return passes through after committing, punctuation commits
+atomically, and Tab cycles to a spelling suggestion.
 
 Quick send does not synthesize a second keyboard event. When enabled, Return
 commits the current candidate and the input method returns the original Return

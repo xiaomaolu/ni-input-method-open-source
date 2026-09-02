@@ -141,3 +141,41 @@ import Testing
             == 0
     )
 }
+
+@Test func inlineTranslationAnimationIsReadableForShortText() {
+    let plan = InlineTranslationAnimationPolicy.plan(
+        sourceCharacterCount: 4,
+        translationCharacterCount: 8
+    )
+
+    #expect(plan.deletionCharactersPerFrame == 1)
+    #expect(plan.insertionCharactersPerFrame == 1)
+    #expect(plan.frameIntervalNanoseconds == 55_000_000)
+    #expect(plan.transitionPauseNanoseconds == 45_000_000)
+}
+
+@Test func inlineTranslationAnimationAcceleratesLongText() {
+    let shortPlan = InlineTranslationAnimationPolicy.plan(
+        sourceCharacterCount: 4,
+        translationCharacterCount: 8
+    )
+    let longPlan = InlineTranslationAnimationPolicy.plan(
+        sourceCharacterCount: 240,
+        translationCharacterCount: 300
+    )
+
+    #expect(longPlan.deletionCharactersPerFrame == 5)
+    #expect(longPlan.insertionCharactersPerFrame == 5)
+    #expect(
+        longPlan.frameIntervalNanoseconds
+            < shortPlan.frameIntervalNanoseconds
+    )
+    #expect(longPlan.transitionPauseNanoseconds == 20_000_000)
+
+    let deletionFrames = 240 / longPlan.deletionCharactersPerFrame
+    let insertionFrames = 300 / longPlan.insertionCharactersPerFrame
+    let estimatedDuration = UInt64(deletionFrames + insertionFrames)
+        * longPlan.frameIntervalNanoseconds
+        + longPlan.transitionPauseNanoseconds
+    #expect(estimatedDuration <= 1_100_000_000)
+}

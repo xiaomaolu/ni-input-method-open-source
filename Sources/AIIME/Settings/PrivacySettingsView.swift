@@ -2,6 +2,7 @@ import SwiftUI
 
 struct PrivacySettingsView: View {
     @State private var copied = false
+    @State private var cacheMessage = ""
 
     var body: some View {
         SettingsPage(
@@ -18,20 +19,39 @@ struct PrivacySettingsView: View {
                     Label("自动翻译缓存仅保存在本机", systemImage: "internaldrive")
                     Label("AI 候选缓存仅保存在本机", systemImage: "bolt.horizontal.circle")
                     Label("用户词库位于你的个人资料库", systemImage: "folder")
+                    Label("当前位置只在主动点选时请求，坐标不会写入磁盘", systemImage: "location.slash")
                     Button("打开用户数据文件夹…") {
                         SettingsPlatformActions.openUserDataDirectory()
+                    }
+                    HStack {
+                        Button("清除 AI 候选缓存") {
+                            AICandidateCacheStorage.shared.removeAll()
+                            cacheMessage = "已清除 AI 候选缓存"
+                        }
+                        Button("清除翻译缓存") {
+                            TranslationCacheStorage.shared.removeAll()
+                            cacheMessage = "已清除翻译缓存"
+                        }
+                    }
+                    if !cacheMessage.isEmpty {
+                        Text(cacheMessage)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                 }
 
                 Section("AI 隐私") {
                     Label("AI 默认关闭", systemImage: "network.slash")
                     Label("自动联网翻译默认关闭，必须单独开启", systemImage: "hand.tap")
-                    Label("自动 AI 候选开启时，仅发送当前拼音与当前页候选", systemImage: "text.bubble")
+                    Label("自动 AI 候选会发送当前拼音；按设置可附带当前页候选", systemImage: "text.bubble")
+                    Label("选择“当前短句”时，会额外发送光标前最多 40 个字", systemImage: "text.quote")
+                    Label("同一拼音下选中或跳过的 AI 候选可作为排序反馈", systemImage: "hand.point.up.left")
                     Label("AI 候选有约 0.3 秒防抖，输入变化会取消旧请求", systemImage: "timer")
                     Label("Shift + Tab 仅发送当前待翻译文本", systemImage: "character.book.closed")
                     Label("AI 翻译仅合并发送当前页仍缺少释义的候选", systemImage: "text.badge.checkmark")
                     Label("API Key 使用 macOS 钥匙串保存", systemImage: "key")
-                    Label("诊断信息不会包含 API Key", systemImage: "doc.text.magnifyingglass")
+                    Label("证券名称在本机识别；只有开启联网行情后才发送证券代码", systemImage: "chart.line.uptrend.xyaxis")
+                    Label("诊断日志不记录输入正文、候选内容或 API Key", systemImage: "doc.text.magnifyingglass")
                 }
 
                 Section("诊断") {

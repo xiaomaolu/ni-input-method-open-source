@@ -5,13 +5,14 @@ DISPLAY_NAME="Ni输入法"
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VERSION="$(plutil -extract CFBundleShortVersionString raw \
     "$PROJECT_ROOT/resources/AIIME-Info.plist")"
+ARTIFACT_SUFFIX="${AIIME_ARTIFACT_SUFFIX:-}"
 PROFILE="${AIIME_NOTARY_PROFILE:-NiInputMethodNotary}"
-UPDATE_PACKAGE="$PROJECT_ROOT/dist/NiInputMethod-$VERSION.pkg"
+UPDATE_PACKAGE="$PROJECT_ROOT/dist/NiInputMethod-$VERSION$ARTIFACT_SUFFIX.pkg"
 LOCALIZED_PACKAGE="$PROJECT_ROOT/dist/release/安装 $DISPLAY_NAME.pkg"
-DMG_PATH="$PROJECT_ROOT/dist/$DISPLAY_NAME-$VERSION.dmg"
+DMG_PATH="$PROJECT_ROOT/dist/$DISPLAY_NAME-$VERSION$ARTIFACT_SUFFIX.dmg"
 WORK_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/ni-notarization.XXXXXX")"
 DMG_SOURCE="$WORK_ROOT/dmg"
-NOTARIZED_DMG="$WORK_ROOT/$DISPLAY_NAME-$VERSION.dmg"
+NOTARIZED_DMG="$WORK_ROOT/$DISPLAY_NAME-$VERSION$ARTIFACT_SUFFIX.dmg"
 
 cleanup() {
     if [[ -n "${WORK_ROOT:-}" && -d "$WORK_ROOT" ]]; then
@@ -75,7 +76,7 @@ cp "$LOCALIZED_PACKAGE" "$DMG_SOURCE/"
 cp "$PROJECT_ROOT/resources/DMG-README.txt" \
     "$DMG_SOURCE/安装说明.txt"
 hdiutil create \
-    -volname "$DISPLAY_NAME $VERSION" \
+    -volname "$DISPLAY_NAME $VERSION$ARTIFACT_SUFFIX" \
     -srcfolder "$DMG_SOURCE" \
     -format UDZO \
     -ov \

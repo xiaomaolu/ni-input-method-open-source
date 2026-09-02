@@ -34,6 +34,7 @@ class RimeEngine {
   RimeResult MoveCandidateHighlight(int delta);
   RimeResult SelectVisibleCandidate(int index);
   RimeResult SelectHighlightedCandidate();
+  std::string RawInput() const;
   void Clear();
 
  private:

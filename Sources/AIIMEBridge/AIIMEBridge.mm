@@ -88,6 +88,10 @@ static AIIMERimeResult *EmptyResult(void) {
   return _engine ? ToNSString(_engine->version()) : @"";
 }
 
+- (NSString *)rawInput {
+  return _engine ? ToNSString(_engine->RawInput()) : @"";
+}
+
 - (BOOL)selectSchemaIdentifier:(NSString *)schemaIdentifier {
   return _engine && _engine->SelectSchema(
       schemaIdentifier.UTF8String ?: "");

@@ -13,6 +13,8 @@ public struct LocalTranslationEntry: Codable, Sendable, Equatable {
 public struct LocalTranslationDictionary: Sendable {
     private let values: [String: [String]]
     private let forwardGlossary: [String: String]
+    private let reverseGlossary: [String: String]
+    private let englishWords: Set<String>
 
     public init(entries: [LocalTranslationEntry]) {
         var result: [String: [String]] = [:]
@@ -34,6 +36,10 @@ public struct LocalTranslationDictionary: Sendable {
         }
         values = result
         forwardGlossary = [:]
+        reverseGlossary = [:]
+        englishWords = Set(
+            entries.flatMap(\.targets).flatMap(Self.englishTokens)
+        )
     }
 
     public init(
@@ -62,9 +68,12 @@ public struct LocalTranslationDictionary: Sendable {
             }
         }
         values = result
-        forwardGlossary = try forwardGlossaryData.map(
-            Self.decodeForwardGlossary
-        ) ?? [:]
+        let glossary = try forwardGlossaryData.map(Self.decodeGlossary)
+        forwardGlossary = glossary?.forward ?? [:]
+        reverseGlossary = glossary?.reverse ?? [:]
+        englishWords = Set(
+            entries.flatMap(\.targets).flatMap(Self.englishTokens)
+        ).union(glossary?.englishWords ?? [])
     }
 
     public init(
@@ -100,10 +109,16 @@ public struct LocalTranslationDictionary: Sendable {
     ) -> [String] {
         let maximum = max(limit, 0)
         guard maximum > 0 else { return [] }
-        return Array(
-            (values[TranslationTextNormalizer.key(text)] ?? [])
-                .prefix(maximum)
-        )
+        let key = TranslationTextNormalizer.key(text)
+        var result = Array((values[key] ?? []).prefix(maximum))
+        if result.isEmpty, let reverse = reverseGlossary[key] {
+            result.append(reverse)
+        }
+        return result
+    }
+
+    public func containsEnglishWord(_ text: String) -> Bool {
+        englishWords.contains(TranslationTextNormalizer.key(text))
     }
 
     public func fallbackSuggestions(
@@ -132,13 +147,19 @@ public struct LocalTranslationDictionary: Sendable {
         values[key] = candidates
     }
 
-    private static func decodeForwardGlossary(
+    private static func decodeGlossary(
         _ data: Data
-    ) throws -> [String: String] {
+    ) throws -> (
+        forward: [String: String],
+        reverse: [String: String],
+        englishWords: Set<String>
+    ) {
         guard let text = String(data: data, encoding: .utf8) else {
             throw CocoaError(.fileReadInapplicableStringEncoding)
         }
-        var result: [String: String] = [:]
+        var forward: [String: String] = [:]
+        var reverse: [String: String] = [:]
+        var englishWords = Set<String>()
         for line in text.components(separatedBy: .newlines) {
             guard !line.isEmpty, !line.hasPrefix("#") else { continue }
             let fields = line.split(
@@ -151,12 +172,49 @@ public struct LocalTranslationDictionary: Sendable {
             let gloss = fields[1].trimmingCharacters(
                 in: .whitespacesAndNewlines
             )
-            guard !key.isEmpty, !gloss.isEmpty, result[key] == nil else {
+            guard !key.isEmpty, !gloss.isEmpty else {
                 continue
             }
-            result[key] = gloss
+            if forward[key] == nil {
+                forward[key] = gloss
+            }
+            for token in englishTokens(gloss) {
+                englishWords.insert(token)
+            }
+            for sense in gloss.components(separatedBy: " · ") {
+                let value = sense.trimmingCharacters(
+                    in: .whitespacesAndNewlines
+                )
+                guard isPlainEnglishGloss(value) else { continue }
+                let reverseKey = TranslationTextNormalizer.key(value)
+                if reverse[reverseKey] == nil {
+                    reverse[reverseKey] = String(fields[0])
+                }
+            }
         }
-        return result
+        return (forward, reverse, englishWords)
+    }
+
+    private static func englishTokens(_ value: String) -> [String] {
+        value.lowercased().split { character in
+            !character.isASCII || (!character.isLetter && character != "'" && character != "-")
+        }.compactMap { token in
+            let word = String(token).trimmingCharacters(in: CharacterSet(
+                charactersIn: "'-"
+            ))
+            return word.count >= 3 ? word : nil
+        }
+    }
+
+    private static func isPlainEnglishGloss(_ value: String) -> Bool {
+        guard !value.isEmpty, value.count <= 48 else { return false }
+        return value.unicodeScalars.allSatisfy { scalar in
+            scalar.isASCII && (
+                CharacterSet.letters.contains(scalar)
+                    || CharacterSet.whitespaces.contains(scalar)
+                    || "'-".unicodeScalars.contains(scalar)
+            )
+        }
     }
 }
 

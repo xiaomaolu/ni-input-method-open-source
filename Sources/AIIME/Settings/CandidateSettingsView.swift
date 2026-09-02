@@ -95,12 +95,18 @@ struct CandidateSettingsView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
-                Section("本地英文识别") {
+                Section("本地英文直输") {
                     Label(
-                        "在拼音中输入英文单词时，会在第 2 个候选位置显示英文和中文释义。",
+                        "英文意图明确时，原样英文固定为第 1 候选，中文释义显示在下方。",
                         systemImage: "character.book.closed"
                     )
-                    Text("例如 ni'ce 或 ni ce 会识别为 nice。识别使用内置双语词典和 macOS 拼写词典，不联网。")
+                    Text("保留大小写、缩写、连字符和缩略语；如果拼写疑似有误，Tab 可切换到纠正候选。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text("空格会上屏英文并保留一个真实空格；Return 和标点会一次完成提交。can / fan 这类同时是拼音的输入不会抢走中文首选。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text("识别和拼写校验使用内置双语词典与 macOS 拼写词典，不联网。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

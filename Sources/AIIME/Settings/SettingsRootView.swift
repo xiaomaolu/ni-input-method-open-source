@@ -6,6 +6,7 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
     case personalLexicon
     case layout
     case shortcuts
+    case smart
     case ai
     case privacy
     case diagnostics
@@ -19,6 +20,7 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
         case .personalLexicon: "个人词库"
         case .layout: "外观与排列"
         case .shortcuts: "快捷键"
+        case .smart: "智能识别"
         case .ai: "AI"
         case .privacy: "数据与隐私"
         case .diagnostics: "检查与修复"
@@ -32,6 +34,7 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
         case .personalLexicon: "books.vertical"
         case .layout: "rectangle.split.1x2"
         case .shortcuts: "keyboard"
+        case .smart: "sparkles.rectangle.stack"
         case .ai: "sparkles"
         case .privacy: "hand.raised"
         case .diagnostics: "stethoscope"
@@ -73,6 +76,8 @@ struct SettingsRootView: View {
             LayoutSettingsView()
         case .shortcuts:
             ShortcutSettingsView()
+        case .smart:
+            SmartFeaturesSettingsView()
         case .ai:
             AISettingsView()
         case .privacy:

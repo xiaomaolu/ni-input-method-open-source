@@ -23,6 +23,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, readonly) BOOL ready;
 @property(nonatomic, copy, readonly) NSString *errorMessage;
 @property(nonatomic, copy, readonly) NSString *version;
+@property(nonatomic, copy, readonly) NSString *rawInput;
 
 - (BOOL)selectSchemaIdentifier:(NSString *)schemaIdentifier;
 - (AIIMERimeResult *)processKey:(NSInteger)keyCode

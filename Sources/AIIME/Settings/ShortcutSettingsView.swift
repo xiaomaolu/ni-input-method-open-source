@@ -1,4 +1,5 @@
 import AppKit
+import AIIMEDiagnostics
 import SwiftUI
 
 struct ShortcutSettingsView: View {
@@ -8,6 +9,8 @@ struct ShortcutSettingsView: View {
     private var nextPageKey = PagingShortcut.equal.rawValue
     @AppStorage(AIIMEPreferences.Key.quickSendEnabled)
     private var quickSendEnabled = false
+    @AppStorage(AIIMEPreferences.Key.symbolPaletteShortcut)
+    private var symbolPaletteShortcut = SymbolPalettePolicy.defaultTrigger
     @AppStorage(AIIMEPreferences.Key.inlineTranslationShortcut)
     private var inlineTranslationShortcut =
         InlineTranslationShortcut.tripleSpace.rawValue
@@ -104,7 +107,7 @@ struct ShortcutSettingsView: View {
                                 .foregroundStyle(.secondary)
                         }
                         LabeledContent("输出方式") {
-                            Text("浮窗流式预览，完成后一次替换")
+                            Text("逐字删除原文并写入译文")
                                 .foregroundStyle(.secondary)
                         }
                         LabeledContent("微信/网页编辑器兼容") {
@@ -161,6 +164,16 @@ struct ShortcutSettingsView: View {
                 }
 
                 Section("符号与表情") {
+                    Picker("符号面板快捷键", selection: $symbolPaletteShortcut) {
+                        ForEach(SymbolPalettePolicy.allowedTriggers, id: \.self) {
+                            symbol in
+                            Text(symbol).tag(symbol)
+                        }
+                    }
+                    LabeledContent("符号面板操作") {
+                        Text("数字键 / 方向键 / [ ] 翻页")
+                            .foregroundStyle(.secondary)
+                    }
                     LabeledContent("全角 / 半角") {
                         Text("⇧ Space")
                             .foregroundStyle(.secondary)
@@ -173,7 +186,7 @@ struct ShortcutSettingsView: View {
                         Text("输入 duigou、jiantou、xinghao 等拼音")
                             .foregroundStyle(.secondary)
                     }
-                    Text("中文模式下会自动匹配中文标点；切换全角后，字母、数字和符号使用全角形式。")
+                    Text("只能从预设符号中选择面板快捷键，不会占用字母或数字；再按一次触发符号可直接输入它本身。切换全角后，普通字母、数字和符号使用全角形式。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

@@ -121,5 +121,16 @@
   {"source":"爱","targets":["love"]},
   {"source":"漂亮的","targets":["beautiful"]},
   {"source":"简单的","targets":["simple"]},
-  {"source":"快速的","targets":["fast"]}
+  {"source":"快速的","targets":["fast"]},
+  {"source":"代码托管平台","targets":["GitHub"]},
+  {"source":"人工智能公司","targets":["OpenAI"]},
+  {"source":"人工智能助手","targets":["ChatGPT"]},
+  {"source":"搜索引擎","targets":["Google"]},
+  {"source":"视频网站","targets":["YouTube"]},
+  {"source":"本地主机","targets":["localhost"]},
+  {"source":"浏览器","targets":["browser"]},
+  {"source":"网址","targets":["URL"]},
+  {"source":"苹果桌面系统","targets":["macOS"]},
+  {"source":"微软桌面系统","targets":["Windows"]},
+  {"source":"角色扮演","targets":["cosplay","role-playing"]}
 ]

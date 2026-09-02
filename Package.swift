@@ -59,7 +59,9 @@ let package = Package(
             linkerSettings: [
                 .linkedFramework("ApplicationServices"),
                 .linkedFramework("AppKit"),
+                .linkedFramework("AVFoundation"),
                 .linkedFramework("Carbon"),
+                .linkedFramework("CoreLocation"),
                 .linkedFramework("InputMethodKit"),
                 .linkedFramework("OSLog"),
                 .linkedFramework("Security"),

@@ -20,11 +20,10 @@ unregister_for_console_user() {
         "$LSREGISTER" -u "$target_bundle" >/dev/null 2>&1 || true
 }
 
-# Unregister both the canonical path being replaced and the two malformed
-# relocation paths created by the old 0.3.0 package. Deleting bundle bytes
-# alone leaves dead LaunchServices records that can keep TIS bound to an old
-# bundle identifier for the rest of the login session.
-unregister_for_console_user "/Library/Input Methods/AIIME.app"
+# Keep the canonical TIS record while replacing the bundle in place. Removing
+# it during an upgrade can race TextInputMenuAgent and make the source vanish
+# until the user's next login. Only stale malformed relocation paths need to be
+# explicitly unregistered.
 unregister_for_console_user "/Library/Input Methods/AIIME.localized/AIIME.app"
 unregister_for_console_user "/Library/Input Methods/AIIME-1.localized/AIIME.app"
 

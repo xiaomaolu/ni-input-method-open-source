@@ -422,6 +422,22 @@ guard halfShapePunctuation.commitText == "、" else {
     exit(1)
 }
 
+session.clear()
+let halfShapeAtSign = session.processKey(0x40, modifiers: 0)
+guard
+    halfShapeAtSign.commitText == "@",
+    halfShapeAtSign.preedit.isEmpty,
+    halfShapeAtSign.candidates.isEmpty
+else {
+    let value = halfShapeAtSign.commitText ?? "<nothing>"
+    fputs(
+        "Half-shape @ should commit directly without candidates: \(value), "
+            + "candidates=\(halfShapeAtSign.candidates)\n",
+        stderr
+    )
+    exit(1)
+}
+
 let shapeToggle = session.processKey(0x20, modifiers: 1)
 let fullShapePunctuation = session.processKey(0x5c, modifiers: 0)
 guard

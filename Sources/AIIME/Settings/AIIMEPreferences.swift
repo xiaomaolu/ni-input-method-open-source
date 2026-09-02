@@ -1,4 +1,5 @@
 import AIIMEAI
+import AIIMEDiagnostics
 import Foundation
 
 enum CandidateLayout: String, CaseIterable, Identifiable {
@@ -103,7 +104,7 @@ enum TranslationInteractionMode: String, CaseIterable, Identifiable {
     var summary: String {
         switch self {
         case .inlineReplacement:
-            "先输入完整内容，再触发快捷键；浮窗会流式显示结果，完成后一次替换原句。"
+            "先输入完整内容，再触发快捷键；翻译完成后会逐字删除原句并写入译文，长文自动加速。"
         case .continuousInput:
             "触发快捷键进入持续模式，之后输入的内容会边输入边翻译；再次触发即可退出。"
         }
@@ -143,26 +144,31 @@ enum PinyinFuzzyMode: String, CaseIterable, Identifiable {
         case .broad: "aiime_pinyin_broad"
         }
     }
-}
 
-enum AIProvider: String, CaseIterable, Identifiable {
-    case openAICompatible
-    case ollama
-    case custom
+    var allowsInitialAbbreviation: Bool {
+        self != .precise
+    }
 
-    var id: String { rawValue }
-    var title: String {
+    var allowedAICandidateFuzzyPairs: [String] {
         switch self {
-        case .openAICompatible: "OpenAI 兼容接口"
-        case .ollama: "Ollama（本机）"
-        case .custom: "自定义 OpenAI 兼容接口"
+        case .precise:
+            []
+        case .balanced:
+            [
+                "z/zh", "c/ch", "s/sh", "en/eng", "in/ing",
+                "相邻字母错序", "漏键",
+            ]
+        case .broad:
+            [
+                "z/zh", "c/ch", "s/sh", "n/l", "f/h",
+                "an/ang", "en/eng", "in/ing",
+                "相邻字母错序", "漏键",
+            ]
         }
     }
-
-    var requiresAPIKey: Bool {
-        self != .ollama
-    }
 }
+
+typealias AIProvider = AIServiceProvider
 
 enum AIContextScope: String, CaseIterable, Identifiable {
     case composition
@@ -173,12 +179,16 @@ enum AIContextScope: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .composition: "当前拼音与本地候选"
-        case .currentSentence: "当前句子（开发中）"
+        case .currentSentence: "当前短句（光标前最多 40 字）"
         case .none: "仅当前拼音"
         }
     }
 
-    static let availableCases: [AIContextScope] = [.composition, .none]
+    static let availableCases: [AIContextScope] = [
+        .composition,
+        .currentSentence,
+        .none,
+    ]
 }
 
 struct CandidatePreferencesSnapshot {
@@ -265,7 +275,19 @@ struct PinyinPreferencesSnapshot {
     let fuzzyMode: PinyinFuzzyMode
 }
 
+struct SmartPreferencesSnapshot {
+    let locationCandidateEnabled: Bool
+    let addressFormat: SmartAddressFormat
+    let marketCandidateEnabled: Bool
+    let liveQuotesEnabled: Bool
+    let stockQuoteProxyEndpoint: String
+}
+
 enum AIIMEPreferences {
+    static let migratedAIProfileID = UUID(
+        uuidString: "4D7997F1-5859-4A75-AB89-BE7CD4477178"
+    )!
+
     enum Key {
         static let candidateCount = "candidate.count"
         static let candidateFontSize = "candidate.fontSize"
@@ -286,6 +308,7 @@ enum AIIMEPreferences {
         static let previousPageKey = "shortcut.previousPage"
         static let nextPageKey = "shortcut.nextPage"
         static let quickSendEnabled = "shortcut.quickSendEnabled"
+        static let symbolPaletteShortcut = "shortcut.symbolPalette"
         static let translationInputTripleSpaceEnabled =
             "shortcut.translationInputTripleSpaceEnabled"
         static let inlineTranslationShortcut =
@@ -293,7 +316,17 @@ enum AIIMEPreferences {
         static let translationInteractionMode =
             "shortcut.translationInteractionMode"
         static let pinyinFuzzyMode = "pinyin.fuzzyMode"
+        static let smartLocationCandidateEnabled =
+            "smart.locationCandidateEnabled"
+        static let smartAddressFormat = "smart.addressFormat"
+        static let smartMarketCandidateEnabled =
+            "smart.marketCandidateEnabled"
+        static let smartLiveQuotesEnabled = "smart.liveQuotesEnabled"
+        static let smartStockQuoteProxyEndpoint =
+            "smart.stockQuoteProxyEndpoint"
         static let aiAllowed = "ai.allowed"
+        static let aiServiceProfiles = "ai.serviceProfiles.v1"
+        static let aiActiveServiceProfileID = "ai.activeServiceProfileID"
         static let aiProvider = "ai.provider"
         static let aiEndpoint = "ai.endpoint"
         static let aiModel = "ai.model"
@@ -324,6 +357,8 @@ enum AIIMEPreferences {
         .appendingPathComponent("TranslationCache.json")
     static let aiCandidateCacheURL = applicationSupportURL
         .appendingPathComponent("AICandidateCache.json")
+    static let aiCandidateFeedbackURL = applicationSupportURL
+        .appendingPathComponent("AICandidateFeedback.json")
     static let localCandidateMemoryURL = applicationSupportURL
         .appendingPathComponent("LocalCandidateMemory.json")
 
@@ -354,12 +389,18 @@ enum AIIMEPreferences {
             Key.previousPageKey: PagingShortcut.minus.rawValue,
             Key.nextPageKey: PagingShortcut.equal.rawValue,
             Key.quickSendEnabled: false,
+            Key.symbolPaletteShortcut: SymbolPalettePolicy.defaultTrigger,
             Key.translationInputTripleSpaceEnabled: true,
             Key.inlineTranslationShortcut:
                 InlineTranslationShortcut.tripleSpace.rawValue,
             Key.translationInteractionMode:
                 TranslationInteractionMode.inlineReplacement.rawValue,
             Key.pinyinFuzzyMode: PinyinFuzzyMode.balanced.rawValue,
+            Key.smartLocationCandidateEnabled: true,
+            Key.smartAddressFormat: SmartAddressFormat.full.rawValue,
+            Key.smartMarketCandidateEnabled: true,
+            Key.smartLiveQuotesEnabled: false,
+            Key.smartStockQuoteProxyEndpoint: "",
             Key.aiAllowed: false,
             Key.aiProvider: AIProvider.openAICompatible.rawValue,
             Key.aiEndpoint: "https://api.openai.com/v1",
@@ -389,6 +430,145 @@ enum AIIMEPreferences {
                 forKey: Key.aiCandidatePosition
             )
         }
+        _ = ensureAIServiceProfiles(in: defaults)
+    }
+
+    static var aiServiceProfiles: [AIServiceProfile] {
+        ensureAIServiceProfiles(in: .standard)
+    }
+
+    static var activeAIServiceProfileID: UUID {
+        let defaults = UserDefaults.standard
+        let profiles = ensureAIServiceProfiles(in: defaults)
+        return resolvedActiveProfileID(in: profiles, defaults: defaults)
+    }
+
+    static var activeAIServiceProfile: AIServiceProfile {
+        let defaults = UserDefaults.standard
+        let profiles = ensureAIServiceProfiles(in: defaults)
+        let activeID = resolvedActiveProfileID(
+            in: profiles,
+            defaults: defaults
+        )
+        return profiles.first(where: { $0.id == activeID }) ?? profiles[0]
+    }
+
+    static func saveAIServiceProfiles(
+        _ profiles: [AIServiceProfile],
+        activeProfileID requestedActiveID: UUID
+    ) {
+        let defaults = UserDefaults.standard
+        let normalized = normalizedAIServiceProfiles(profiles)
+        let activeProfile = normalized.first {
+            $0.id == requestedActiveID
+        } ?? normalized[0]
+        if let data = try? JSONEncoder().encode(normalized) {
+            defaults.set(data, forKey: Key.aiServiceProfiles)
+        }
+        defaults.set(
+            activeProfile.id.uuidString,
+            forKey: Key.aiActiveServiceProfileID
+        )
+        mirrorLegacyAISettings(from: activeProfile, defaults: defaults)
+    }
+
+    private static func ensureAIServiceProfiles(
+        in defaults: UserDefaults
+    ) -> [AIServiceProfile] {
+        if
+            let data = defaults.data(forKey: Key.aiServiceProfiles),
+            let decoded = try? JSONDecoder().decode(
+                [AIServiceProfile].self,
+                from: data
+            ),
+            !decoded.isEmpty
+        {
+            let normalized = normalizedAIServiceProfiles(decoded)
+            let activeID = resolvedActiveProfileID(
+                in: normalized,
+                defaults: defaults
+            )
+            if normalized != decoded {
+                saveAIServiceProfiles(
+                    normalized,
+                    activeProfileID: activeID
+                )
+            }
+            return normalized
+        }
+
+        let provider = AIProvider(
+            rawValue: defaults.string(forKey: Key.aiProvider) ?? ""
+        ) ?? .openAICompatible
+        let migrated = AIServiceProfile(
+            id: migratedAIProfileID,
+            name: provider.suggestedProfileName,
+            provider: provider,
+            endpoint: defaults.string(forKey: Key.aiEndpoint)
+                ?? provider.suggestedEndpoint,
+            model: defaults.string(forKey: Key.aiModel)
+                ?? provider.suggestedModel,
+            translationModel: defaults.string(
+                forKey: Key.aiTranslationModel
+            ) ?? ""
+        )
+        saveAIServiceProfiles([migrated], activeProfileID: migrated.id)
+        return [migrated]
+    }
+
+    private static func normalizedAIServiceProfiles(
+        _ profiles: [AIServiceProfile]
+    ) -> [AIServiceProfile] {
+        var seen = Set<UUID>()
+        let unique = profiles.compactMap { profile -> AIServiceProfile? in
+            guard seen.insert(profile.id).inserted else { return nil }
+            var result = profile
+            result.name = result.name.trimmingCharacters(
+                in: .whitespacesAndNewlines
+            )
+            if result.name.isEmpty {
+                result.name = result.provider.suggestedProfileName
+            }
+            return result
+        }
+        return unique.isEmpty
+            ? [AIServiceProfile.preset(
+                .openAICompatible,
+                id: migratedAIProfileID
+            )]
+            : unique
+    }
+
+    private static func resolvedActiveProfileID(
+        in profiles: [AIServiceProfile],
+        defaults: UserDefaults
+    ) -> UUID {
+        if
+            let rawValue = defaults.string(
+                forKey: Key.aiActiveServiceProfileID
+            ),
+            let value = UUID(uuidString: rawValue),
+            profiles.contains(where: { $0.id == value })
+        {
+            return value
+        }
+        let value = profiles[0].id
+        defaults.set(value.uuidString, forKey: Key.aiActiveServiceProfileID)
+        mirrorLegacyAISettings(from: profiles[0], defaults: defaults)
+        return value
+    }
+
+    private static func mirrorLegacyAISettings(
+        from profile: AIServiceProfile,
+        defaults: UserDefaults
+    ) {
+        defaults.set(profile.provider.rawValue, forKey: Key.aiProvider)
+        defaults.set(profile.endpoint, forKey: Key.aiEndpoint)
+        defaults.set(profile.model, forKey: Key.aiModel)
+        defaults.set(
+            profile.translationModel,
+            forKey: Key.aiTranslationModel
+        )
     }
 
     static var candidateSnapshot: CandidatePreferencesSnapshot {
@@ -452,6 +632,15 @@ enum AIIMEPreferences {
         UserDefaults.standard.bool(forKey: Key.quickSendEnabled)
     }
 
+    static var symbolPaletteShortcut: String {
+        let value = UserDefaults.standard.string(
+            forKey: Key.symbolPaletteShortcut
+        ) ?? SymbolPalettePolicy.defaultTrigger
+        return SymbolPalettePolicy.isAllowedTrigger(value)
+            ? value
+            : SymbolPalettePolicy.defaultTrigger
+    }
+
     static var inlineTranslationShortcut: InlineTranslationShortcut {
         let value = UserDefaults.standard.string(
             forKey: Key.inlineTranslationShortcut
@@ -473,6 +662,27 @@ enum AIIMEPreferences {
         ) ?? ""
         return PinyinPreferencesSnapshot(
             fuzzyMode: PinyinFuzzyMode(rawValue: rawValue) ?? .balanced
+        )
+    }
+
+    static var smartSnapshot: SmartPreferencesSnapshot {
+        let defaults = UserDefaults.standard
+        return SmartPreferencesSnapshot(
+            locationCandidateEnabled: defaults.bool(
+                forKey: Key.smartLocationCandidateEnabled
+            ),
+            addressFormat: SmartAddressFormat(
+                rawValue: defaults.string(forKey: Key.smartAddressFormat) ?? ""
+            ) ?? .full,
+            marketCandidateEnabled: defaults.bool(
+                forKey: Key.smartMarketCandidateEnabled
+            ),
+            liveQuotesEnabled: defaults.bool(
+                forKey: Key.smartLiveQuotesEnabled
+            ),
+            stockQuoteProxyEndpoint: defaults.string(
+                forKey: Key.smartStockQuoteProxyEndpoint
+            ) ?? ""
         )
     }
 

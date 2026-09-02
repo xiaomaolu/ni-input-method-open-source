@@ -4,21 +4,25 @@ import OSLog
 
 enum CandidateDisplayBadge: Equatable {
     case ni
+    case smart
 }
 
 struct CandidateDisplayItem: Equatable {
     let text: String
     let comment: String?
     let badge: CandidateDisplayBadge?
+    let allowsTranslationAction: Bool
 
     init(
         text: String,
         comment: String? = nil,
-        badge: CandidateDisplayBadge? = nil
+        badge: CandidateDisplayBadge? = nil,
+        allowsTranslationAction: Bool = true
     ) {
         self.text = text
         self.comment = comment
         self.badge = badge
+        self.allowsTranslationAction = allowsTranslationAction
     }
 }
 
@@ -29,25 +33,71 @@ final class CandidateWindowController {
         category: "CandidateWindow"
     )
 
-    private let panel: NSPanel
-    private let candidateView = CandidateContentView()
-    private var glassSurfaceView: NSView?
+    /// InputMethodKit can keep several input-controller sessions alive, but the
+    /// candidate surface belongs to the input-method process. Keep one
+    /// process-owned surface, like mature macOS input methods do, while
+    /// retaining a lightweight owner proxy per session. The surface is created
+    /// non-deferred: a deferred NSPanel can remain at windowNumber == -1 in the
+    /// real IMK process even after orderFrontRegardless(), despite working in a
+    /// standalone AppKit diagnostic process.
+    private struct PanelSurface {
+        let panel: NSPanel
+        let candidateView: CandidateContentView
+        let glassSurfaceView: NSView?
+    }
 
-    init() {
-        panel = NSPanel(
+    private static let sharedSurface = makePanelSurface()
+    private static var activeOwnerIdentifier: UUID?
+    private static var lastPresentationWasSuccessful: Bool?
+
+    private let ownerIdentifier = UUID()
+
+    private var panel: NSPanel { Self.sharedSurface.panel }
+    private var candidateView: CandidateContentView {
+        Self.sharedSurface.candidateView
+    }
+    private var glassSurfaceView: NSView? {
+        Self.sharedSurface.glassSurfaceView
+    }
+
+    init() {}
+
+    /// Called from applicationWillFinishLaunching so the real input-method
+    /// process registers its panel while AppKit is establishing window state.
+    static func prepareSharedPanel() {
+        _ = sharedSurface
+        let buildIdentifier = Bundle.main.object(
+            forInfoDictionaryKey: "AIIMEBuildIdentifier"
+        ) as? String ?? "unknown"
+        logger.notice(
+            "Candidate surface prepared build=\(buildIdentifier, privacy: .public) mainThread=\(Thread.isMainThread) deferredWindow=\(sharedSurface.panel.windowNumber)"
+        )
+    }
+
+    private static func makePanelSurface() -> PanelSurface {
+        let panel = NSPanel(
             contentRect: NSRect(x: 0, y: 0, width: 360, height: 72),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
-            defer: true
+            defer: false
         )
+        let candidateView = CandidateContentView()
         panel.backgroundColor = .clear
         panel.isOpaque = false
         panel.hasShadow = true
+        // popUpMenu is the highest public AppKit level intended for ordinary
+        // transient UI. CGShieldingWindowLevel materializes a window number in
+        // a real IMK process but WindowServer can still refuse to order it
+        // visible because that private shielding tier is reserved for system
+        // surfaces.
         panel.level = .popUpMenu
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
-        panel.ignoresMouseEvents = true
+        panel.acceptsMouseMovedEvents = false
+        panel.becomesKeyOnlyIfNeeded = true
+        panel.ignoresMouseEvents = false
+        var glassSurfaceView: NSView?
         if #available(macOS 26.0, *) {
             let glassView = NSGlassEffectView(frame: panel.contentView?.bounds ?? .zero)
             glassView.autoresizingMask = [.width, .height]
@@ -60,6 +110,11 @@ final class CandidateWindowController {
         } else {
             panel.contentView = candidateView
         }
+        return PanelSurface(
+            panel: panel,
+            candidateView: candidateView,
+            glassSurfaceView: glassSurfaceView
+        )
     }
 
     func show(
@@ -68,7 +123,9 @@ final class CandidateWindowController {
         highlightedIndex: Int,
         caretRect: NSRect,
         showNumbersOverride: Bool? = nil,
-        actionHint: String? = nil
+        actionHint: String? = nil,
+        candidateAction: ((Int) -> Void)? = nil,
+        translationAction: ((Int, String) -> Void)? = nil
     ) {
         show(
             preedit: preedit,
@@ -76,7 +133,9 @@ final class CandidateWindowController {
             highlightedIndex: highlightedIndex,
             caretRect: caretRect,
             showNumbersOverride: showNumbersOverride,
-            actionHint: actionHint
+            actionHint: actionHint,
+            candidateAction: candidateAction,
+            translationAction: translationAction
         )
     }
 
@@ -86,12 +145,16 @@ final class CandidateWindowController {
         highlightedIndex: Int,
         caretRect: NSRect,
         showNumbersOverride: Bool? = nil,
-        actionHint: String? = nil
+        actionHint: String? = nil,
+        candidateAction: ((Int) -> Void)? = nil,
+        translationAction: ((Int, String) -> Void)? = nil
     ) {
         guard !preedit.isEmpty, !items.isEmpty else {
             hide()
             return
         }
+
+        Self.activeOwnerIdentifier = ownerIdentifier
 
         let settings = AIIMEPreferences.candidateSnapshot
         switch settings.appearance {
@@ -103,6 +166,8 @@ final class CandidateWindowController {
             panel.appearance = NSAppearance(named: .darkAqua)
         }
         configureSurface(settings)
+        candidateView.onCommitCandidate = candidateAction
+        candidateView.onCommitTranslation = translationAction
         let contentSize = candidateView.update(
             preedit: preedit,
             items: items,
@@ -119,14 +184,55 @@ final class CandidateWindowController {
             NSRect(origin: origin, size: contentSize),
             display: true
         )
-        panel.orderFrontRegardless()
-        Self.logger.notice(
-            "Showing candidates preedit=\(preedit, privacy: .public) count=\(items.count) x=\(origin.x) y=\(origin.y)"
+        orderFrontWithCompatibilityFallback()
+        let visible = panel.isVisible
+        let windowNumber = panel.windowNumber
+        let alpha = panel.alphaValue
+        Self.logger.debug(
+            "Showing candidates preeditLength=\(preedit.utf16.count) count=\(items.count) x=\(origin.x) y=\(origin.y) visible=\(visible) window=\(windowNumber) alpha=\(alpha)"
         )
     }
 
+    /// Prefer the same nonactivating order-front path used by mature macOS
+    /// input methods. orderFrontRegardless remains a narrow fallback for hosts
+    /// that suppress ordinary ordering while the input method is inactive.
+    private func orderFrontWithCompatibilityFallback() {
+        panel.orderFront(nil)
+        if !panel.isVisible || panel.windowNumber < 0 {
+            panel.orderFrontRegardless()
+        }
+        let succeeded = panel.isVisible && panel.windowNumber > 0
+        guard succeeded else {
+            if Self.lastPresentationWasSuccessful != false {
+                Self.logger.error(
+                    "Candidate panel presentation failed visible=\(self.panel.isVisible) window=\(self.panel.windowNumber) mainThread=\(Thread.isMainThread) appRunning=\(NSApp.isRunning) activationPolicy=\(NSApp.activationPolicy().rawValue)"
+                )
+            }
+            Self.lastPresentationWasSuccessful = false
+            return
+        }
+        if Self.lastPresentationWasSuccessful != true {
+            Self.logger.notice(
+                "Candidate panel presentation ready visible=true window=\(self.panel.windowNumber) mainThread=\(Thread.isMainThread)"
+            )
+        }
+        Self.lastPresentationWasSuccessful = true
+    }
+
     func hide() {
+        // A stale IMK session can be deactivated after a newer editor already
+        // owns the shared panel. It must not hide the active editor's window.
+        guard Self.activeOwnerIdentifier == ownerIdentifier else { return }
+        let wasVisible = panel.isVisible
+        let windowNumber = panel.windowNumber
+        candidateView.onCommitCandidate = nil
+        candidateView.onCommitTranslation = nil
+        candidateView.clearHover()
         panel.orderOut(nil)
+        Self.activeOwnerIdentifier = nil
+        Self.logger.debug(
+            "Hid candidates wasVisible=\(wasVisible) window=\(windowNumber)"
+        )
     }
 
     static var layoutsPassDiagnostics: Bool {
@@ -330,6 +436,117 @@ final class CandidateWindowController {
         return bordered != borderless
     }
 
+    static var hoverTranslationPassesDiagnostics: Bool {
+        let controller = CandidateWindowController()
+        var selectedIndex: Int?
+        var committed: (Int, String)?
+        controller.candidateView.onCommitCandidate = { index in
+            selectedIndex = index
+        }
+        controller.candidateView.onCommitTranslation = { index, value in
+            committed = (index, value)
+        }
+        _ = controller.candidateView.update(
+            preedit: "jia ge",
+            items: [
+                CandidateDisplayItem(text: "价格", comment: "price"),
+                CandidateDisplayItem(text: "加个"),
+            ],
+            highlightedIndex: 0,
+            settings: CandidatePreferencesSnapshot(
+                count: 5,
+                fontSize: 16,
+                layout: .vertical,
+                appearance: .system,
+                showPreedit: true,
+                showNumbers: true,
+                panelOpacity: 0.92,
+                previousPageKey: "-",
+                nextPageKey: "="
+            )
+        )
+        let actionable = controller.candidateView
+            .diagnosticCommitTranslation(at: 0)
+        let selectable = controller.candidateView
+            .diagnosticCommitCandidate(at: 1)
+        let loadingIgnored = controller.candidateView
+            .diagnosticCanCommitTranslation("  翻译中… ") == false
+        return actionable
+            && selectable
+            && loadingIgnored
+            && selectedIndex == 1
+            && committed?.0 == 0
+            && committed?.1 == "price"
+    }
+
+    static var nativeInteractivePanelPassesDiagnostics: Bool {
+        let controller = CandidateWindowController()
+        return !controller.panel.ignoresMouseEvents
+            && type(of: controller.panel) == NSPanel.self
+            && controller.panel.styleMask.contains(.nonactivatingPanel)
+            && controller.panel.level == .popUpMenu
+            && controller.panel.hidesOnDeactivate == false
+            && controller.panel.becomesKeyOnlyIfNeeded
+    }
+
+    static var materializedPanelPassesDiagnostics: Bool {
+        let controller = CandidateWindowController()
+        return controller.panel.windowNumber > 0
+    }
+
+    static var sharedSurfaceLifecyclePassesDiagnostics: Bool {
+        let first = CandidateWindowController()
+        let second = CandidateWindowController()
+        return first.panel === second.panel
+            && first.candidateView === second.candidateView
+            && first.ownerIdentifier != second.ownerIdentifier
+    }
+
+    static var contextMenuPassesDiagnostics: Bool {
+        let controller = CandidateWindowController()
+        var committed: (Int, String)?
+        controller.candidateView.onCommitTranslation = { index, value in
+            committed = (index, value)
+        }
+        _ = controller.candidateView.update(
+            preedit: "huan xin",
+            items: [
+                CandidateDisplayItem(
+                    text: "换新",
+                    comment: "replace with a new one"
+                ),
+            ],
+            highlightedIndex: 0,
+            settings: CandidatePreferencesSnapshot(
+                count: 5,
+                fontSize: 16,
+                layout: .vertical,
+                appearance: .system,
+                showPreedit: true,
+                showNumbers: true,
+                panelOpacity: 0.92,
+                previousPageKey: "-",
+                nextPageKey: "="
+            )
+        )
+        let titles = controller.candidateView
+            .diagnosticContextMenuTitles(at: 0)
+        let inserted = controller.candidateView
+            .diagnosticInsertTranslationFromContextMenu(at: 0)
+        return titles == ["插入译文", "播放译文发音"]
+            && inserted
+            && committed?.0 == 0
+            && committed?.1 == "replace with a new one"
+    }
+
+    static var visibilityFallbackPassesDiagnostics: Bool {
+        let controller = CandidateWindowController()
+        return controller.panel.isReleasedWhenClosed == false
+            && !controller.panel.ignoresMouseEvents
+            && controller.panel.becomesKeyOnlyIfNeeded
+            && controller.panel.styleMask.contains(.nonactivatingPanel)
+    }
+
     private static func renderedBorderDiagnosticData(
         enabled: Bool
     ) -> Data? {
@@ -481,9 +698,15 @@ private final class CandidateContentView: NSView {
     private var items: [CandidateDisplayItem] = []
     private var actionHint: String?
     private var highlightedIndex = 0
+    private var hoveredCandidateIndex: Int?
     private var candidateFrames: [NSRect] = []
     private var commentPlacements: [CandidateCommentPlacement] = []
+    private var candidateTrackingArea: NSTrackingArea?
+    private var contextMenuCandidateIndex: Int?
+    private var contextMenuTranslation: String?
     private var showNumbers = true
+    var onCommitCandidate: ((Int) -> Void)?
+    var onCommitTranslation: ((Int, String) -> Void)?
     var usesLiquidGlass = false
     private var settings = CandidatePreferencesSnapshot(
         count: 5,
@@ -511,6 +734,160 @@ private final class CandidateContentView: NSView {
     }()
 
     override var isFlipped: Bool { true }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        true
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let candidateTrackingArea {
+            removeTrackingArea(candidateTrackingArea)
+        }
+        let trackingArea = NSTrackingArea(
+            rect: .zero,
+            options: [
+                .mouseMoved,
+                .mouseEnteredAndExited,
+                .activeAlways,
+                .inVisibleRect,
+            ],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(trackingArea)
+        candidateTrackingArea = trackingArea
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        for index in candidateFrames.indices {
+            addCursorRect(candidateFrames[index], cursor: .arrow)
+            if actionableTranslation(for: items[index]) != nil {
+                addCursorRect(
+                    translationButtonFrame(for: index),
+                    cursor: .pointingHand
+                )
+            }
+        }
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        let candidateIndex = candidateFrames.indices.first { index in
+            candidateFrames[index].contains(point)
+                && (onCommitCandidate != nil
+                    || actionableTranslation(for: items[index]) != nil)
+        }
+        guard candidateIndex != hoveredCandidateIndex else { return }
+        hoveredCandidateIndex = candidateIndex
+        needsDisplay = true
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        window?.acceptsMouseMovedEvents = true
+        mouseMoved(with: event)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        window?.acceptsMouseMovedEvents = false
+        clearHover()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        _ = handleClick(at: point)
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        guard
+            let index = candidateFrames.indices.first(where: {
+                candidateFrames[$0].contains(point)
+            })
+        else {
+            super.rightMouseDown(with: event)
+            return
+        }
+        hoveredCandidateIndex = index
+        needsDisplay = true
+        let menu = contextMenu(for: index)
+        NSMenu.popUpContextMenu(menu, with: event, for: self)
+    }
+
+    @discardableResult
+    private func handleClick(at point: NSPoint) -> Bool {
+        guard
+            let index = candidateFrames.indices.first(where: {
+                candidateFrames[$0].contains(point)
+            })
+        else {
+            return false
+        }
+        if
+            translationButtonFrame(for: index).contains(point),
+            let translation = actionableTranslation(for: items[index])
+        {
+            onCommitTranslation?(index, translation)
+            return true
+        }
+        guard onCommitCandidate != nil else { return false }
+        onCommitCandidate?(index)
+        return true
+    }
+
+    func clearHover() {
+        guard hoveredCandidateIndex != nil else { return }
+        hoveredCandidateIndex = nil
+        needsDisplay = true
+    }
+
+    func diagnosticCanCommitTranslation(_ value: String?) -> Bool {
+        actionableTranslation(
+            for: CandidateDisplayItem(text: "diagnostic", comment: value)
+        ) != nil
+    }
+
+    func diagnosticContextMenuTitles(at index: Int) -> [String] {
+        guard candidateFrames.indices.contains(index) else { return [] }
+        return contextMenu(for: index).items.map(\.title)
+    }
+
+    @discardableResult
+    func diagnosticInsertTranslationFromContextMenu(at index: Int) -> Bool {
+        guard candidateFrames.indices.contains(index) else { return false }
+        let menu = contextMenu(for: index)
+        guard let item = menu.items.first(where: {
+            $0.action == #selector(insertContextMenuTranslation(_:))
+        }) else {
+            return false
+        }
+        insertContextMenuTranslation(item)
+        return true
+    }
+
+    @discardableResult
+    func diagnosticCommitCandidate(at index: Int) -> Bool {
+        guard candidateFrames.indices.contains(index) else {
+            return false
+        }
+        return handleClick(at: NSPoint(
+            x: candidateFrames[index].midX,
+            y: candidateFrames[index].midY
+        ))
+    }
+
+    @discardableResult
+    func diagnosticCommitTranslation(at index: Int) -> Bool {
+        guard candidateFrames.indices.contains(index) else {
+            return false
+        }
+        let buttonFrame = translationButtonFrame(for: index)
+        return handleClick(at: NSPoint(
+            x: buttonFrame.midX,
+            y: buttonFrame.midY
+        ))
+    }
 
     func update(
         preedit: String,
@@ -569,6 +946,14 @@ private final class CandidateContentView: NSView {
                     : compactComment,
                 badge: item.badge
             )
+        }
+        if let hoveredCandidateIndex,
+            (!self.items.indices.contains(hoveredCandidateIndex)
+                || actionableTranslation(
+                    for: self.items[hoveredCandidateIndex]
+                ) == nil)
+        {
+            self.hoveredCandidateIndex = nil
         }
         self.actionHint = actionHint
         self.highlightedIndex = self.items.indices.contains(highlightedIndex)
@@ -641,7 +1026,7 @@ private final class CandidateContentView: NSView {
             }
             return max(
                 58,
-                ceil(contentWidth) + 18
+                ceil(contentWidth) + 18 + translationActionReserve(for: item)
             )
         }
 
@@ -692,6 +1077,7 @@ private final class CandidateContentView: NSView {
             height: candidateBottom + verticalPadding
         )
         frame = NSRect(origin: .zero, size: size)
+        window?.invalidateCursorRects(for: self)
         needsDisplay = true
         return size
     }
@@ -738,8 +1124,16 @@ private final class CandidateContentView: NSView {
         for (index, item) in items.enumerated() where index < candidateFrames.count {
             let candidateFrame = candidateFrames[index]
             let highlighted = index == highlightedIndex
+            let hovered = index == hoveredCandidateIndex
+            let textFrame = candidateTextFrame(
+                candidateFrame,
+                item: item
+            )
             if highlighted {
                 resolvedAccentColor.setFill()
+                NSBezierPath(roundedRect: candidateFrame, xRadius: 7, yRadius: 7).fill()
+            } else if hovered {
+                resolvedAccentColor.withAlphaComponent(0.10).setFill()
                 NSBezierPath(roundedRect: candidateFrame, xRadius: 7, yRadius: 7).fill()
             }
             let attributes = candidateAttributes(highlighted: highlighted)
@@ -754,8 +1148,8 @@ private final class CandidateContentView: NSView {
                 && items.contains { !($0.comment?.isEmpty ?? true) }
             let primaryCenterY = hasHorizontalCommentRow
                 || commentPlacement == .below
-                ? candidateFrame.minY + 5 + primaryLineHeight / 2
-                : candidateFrame.midY
+                ? textFrame.minY + 5 + primaryLineHeight / 2
+                : textFrame.midY
             let number = candidateNumber(index: index)
             let numberSize = number.map {
                 ($0 as NSString).size(withAttributes: attributes)
@@ -767,8 +1161,8 @@ private final class CandidateContentView: NSView {
                 + (item.badge == nil ? 0 : badgeSide + 6)
                 + titleSize.width
             var cursorX = settings.layout == .horizontal
-                ? candidateFrame.midX - primaryWidth / 2
-                : candidateFrame.minX + 9
+                ? textFrame.midX - primaryWidth / 2
+                : textFrame.minX + 9
             if let number {
                 let value = number as NSString
                 value.draw(
@@ -780,16 +1174,25 @@ private final class CandidateContentView: NSView {
                 )
                 cursorX += numberSize.width + 8
             }
-            if item.badge == .ni {
-                drawNiBadge(
-                    in: NSRect(
-                        x: cursorX,
-                        y: primaryCenterY - badgeSide / 2,
-                        width: badgeSide,
-                        height: badgeSide
-                    ),
-                    highlighted: highlighted
+            if let badge = item.badge {
+                let badgeRect = NSRect(
+                    x: cursorX,
+                    y: primaryCenterY - badgeSide / 2,
+                    width: badgeSide,
+                    height: badgeSide
                 )
+                switch badge {
+                case .ni:
+                    drawNiBadge(
+                        in: badgeRect,
+                        highlighted: highlighted
+                    )
+                case .smart:
+                    drawSmartBadge(
+                        in: badgeRect,
+                        highlighted: highlighted
+                    )
+                }
                 cursorX += badgeSide + 6
             }
             let titleOrigin = NSPoint(
@@ -812,11 +1215,11 @@ private final class CandidateContentView: NSView {
                     let commentWidth = min(
                         maximumWidth,
                         settings.layout == .horizontal
-                            ? candidateFrame.width - 10
-                            : candidateFrame.maxX - titleOrigin.x - 9
+                            ? textFrame.width - 10
+                            : textFrame.maxX - titleOrigin.x - 9
                     )
                     let commentX = settings.layout == .horizontal
-                        ? candidateFrame.midX - commentWidth / 2
+                        ? textFrame.midX - commentWidth / 2
                         : titleOrigin.x
                     commentString.draw(
                         with: NSRect(
@@ -844,7 +1247,165 @@ private final class CandidateContentView: NSView {
                     )
                 }
             }
+            if hovered, actionableTranslation(for: item) != nil {
+                drawTranslationButton(
+                    in: translationButtonFrame(for: index),
+                    highlighted: highlighted
+                )
+            }
         }
+    }
+
+    private func actionableTranslation(
+        for item: CandidateDisplayItem
+    ) -> String? {
+        guard
+            item.allowsTranslationAction,
+            onCommitTranslation != nil,
+            let comment = item.comment
+        else {
+            return nil
+        }
+        let value = comment.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard
+            !value.isEmpty,
+            value != "翻译中…",
+            value != "翻译中..."
+        else {
+            return nil
+        }
+        return value.replacingOccurrences(of: "\n", with: " ")
+    }
+
+    private func contextMenu(for index: Int) -> NSMenu {
+        let menu = NSMenu(title: "候选词操作")
+        menu.autoenablesItems = false
+        contextMenuCandidateIndex = index
+        contextMenuTranslation = items.indices.contains(index)
+            ? actionableTranslation(for: items[index])
+            : nil
+
+        guard let translation = contextMenuTranslation else {
+            let pending = items.indices.contains(index)
+                && items[index].comment?.contains("翻译中") == true
+            let unavailableItem = NSMenuItem(
+                title: pending ? "译文加载中…" : "暂无可用译文",
+                action: nil,
+                keyEquivalent: ""
+            )
+            unavailableItem.isEnabled = false
+            menu.addItem(unavailableItem)
+            return menu
+        }
+
+        let insertItem = NSMenuItem(
+            title: "插入译文",
+            action: #selector(insertContextMenuTranslation(_:)),
+            keyEquivalent: ""
+        )
+        insertItem.target = self
+        insertItem.isEnabled = onCommitTranslation != nil
+        menu.addItem(insertItem)
+
+        let speakItem = NSMenuItem(
+            title: "播放译文发音",
+            action: #selector(speakContextMenuTranslation(_:)),
+            keyEquivalent: ""
+        )
+        speakItem.target = self
+        speakItem.isEnabled = CandidateSpeechService.shared.canSpeak(
+            translation
+        )
+        if !speakItem.isEnabled {
+            speakItem.title = "未安装对应的系统语音"
+        }
+        menu.addItem(speakItem)
+        return menu
+    }
+
+    @objc private func insertContextMenuTranslation(_ sender: NSMenuItem) {
+        guard
+            let index = contextMenuCandidateIndex,
+            let translation = contextMenuTranslation
+        else {
+            return
+        }
+        onCommitTranslation?(index, translation)
+    }
+
+    @objc private func speakContextMenuTranslation(_ sender: NSMenuItem) {
+        guard let translation = contextMenuTranslation else { return }
+        CandidateSpeechService.shared.speak(translation)
+    }
+
+    private func translationActionReserve(
+        for item: CandidateDisplayItem
+    ) -> CGFloat {
+        guard actionableTranslation(for: item) != nil else { return 0 }
+        // A reserve on every horizontal item would make a nine-candidate row
+        // hundreds of points wider. The compact button overlays that row's
+        // trailing padding; the vertical layout reserves one shared column.
+        return settings.layout == .vertical ? 34 : 0
+    }
+
+    private func candidateTextFrame(
+        _ frame: NSRect,
+        item: CandidateDisplayItem
+    ) -> NSRect {
+        let reserve = translationActionReserve(for: item)
+        return NSRect(
+            x: frame.minX,
+            y: frame.minY,
+            width: max(1, frame.width - reserve),
+            height: frame.height
+        )
+    }
+
+    private func translationButtonFrame(for index: Int) -> NSRect {
+        guard candidateFrames.indices.contains(index) else { return .zero }
+        let frame = candidateFrames[index]
+        let side: CGFloat = settings.layout == .horizontal
+            ? 18
+            : min(24, max(20, frame.height - 10))
+        return NSRect(
+            x: frame.maxX - side - (settings.layout == .horizontal ? 2 : 5),
+            y: settings.layout == .horizontal
+                ? frame.minY + 2
+                : frame.midY - side / 2,
+            width: side,
+            height: side
+        )
+    }
+
+    private func drawTranslationButton(
+        in frame: NSRect,
+        highlighted: Bool
+    ) {
+        let foreground = highlighted
+            ? highlightedTextColor
+            : resolvedAccentColor
+        foreground.withAlphaComponent(highlighted ? 0.20 : 0.14).setFill()
+        NSBezierPath(
+            roundedRect: frame,
+            xRadius: frame.height / 2,
+            yRadius: frame.height / 2
+        ).fill()
+        let label = "译" as NSString
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(
+                ofSize: min(12, max(10, settings.fontSize - 4)),
+                weight: .semibold
+            ),
+            .foregroundColor: foreground,
+        ]
+        let size = label.size(withAttributes: attributes)
+        label.draw(
+            at: NSPoint(
+                x: frame.midX - size.width / 2,
+                y: frame.midY - size.height / 2
+            ),
+            withAttributes: attributes
+        )
     }
 
     private func preeditAttributes() -> [NSAttributedString.Key: Any] {
@@ -1046,6 +1607,27 @@ private final class CandidateContentView: NSView {
         ]
         let size = fallback.size(withAttributes: attributes)
         fallback.draw(
+            at: NSPoint(
+                x: rect.midX - size.width / 2,
+                y: rect.midY - size.height / 2
+            ),
+            withAttributes: attributes
+        )
+    }
+
+    private func drawSmartBadge(in rect: NSRect, highlighted: Bool) {
+        let value = "✦" as NSString
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(
+                ofSize: max(11, rect.height * 0.82),
+                weight: .semibold
+            ),
+            .foregroundColor: highlighted
+                ? NSColor.white
+                : resolvedAccentColor,
+        ]
+        let size = value.size(withAttributes: attributes)
+        value.draw(
             at: NSPoint(
                 x: rect.midX - size.width / 2,
                 y: rect.midY - size.height / 2

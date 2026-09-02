@@ -3,7 +3,8 @@ import Security
 
 enum AIIMEKeychain {
     private static let service = "com.bluuemp.inputmethod.aiime.ai"
-    private static let account = "provider-api-key"
+    private static let aiAccount = "provider-api-key"
+    private static let twelveDataAccount = "twelve-data-api-key"
 
     enum KeychainError: LocalizedError {
         case unexpectedStatus(OSStatus)
@@ -21,6 +22,60 @@ enum AIIMEKeychain {
     }
 
     static func readAPIKey() throws -> String {
+        try readAPIKey(profileID: AIIMEPreferences.activeAIServiceProfileID)
+    }
+
+    static func saveAPIKey(_ value: String) throws {
+        try saveAPIKey(
+            value,
+            profileID: AIIMEPreferences.activeAIServiceProfileID
+        )
+    }
+
+    static func readAPIKey(profileID: UUID) throws -> String {
+        let account = aiProfileAccount(profileID)
+        let storedValue = try read(account: account)
+        guard
+            storedValue.isEmpty,
+            profileID == AIIMEPreferences.migratedAIProfileID
+        else {
+            return storedValue
+        }
+
+        let legacyValue = try read(account: aiAccount)
+        if !legacyValue.isEmpty {
+            try save(legacyValue, account: account)
+            // Once copied, remove the legacy singleton so deleting the new
+            // profile key can never make an old credential reappear.
+            try? save("", account: aiAccount)
+        }
+        return legacyValue
+    }
+
+    static func saveAPIKey(_ value: String, profileID: UUID) throws {
+        try save(value, account: aiProfileAccount(profileID))
+        if profileID == AIIMEPreferences.migratedAIProfileID {
+            try? save("", account: aiAccount)
+        }
+    }
+
+    static func deleteAPIKey(profileID: UUID) throws {
+        try save("", account: aiProfileAccount(profileID))
+    }
+
+    static func readTwelveDataAPIKey() throws -> String {
+        try read(account: twelveDataAccount)
+    }
+
+    static func saveTwelveDataAPIKey(_ value: String) throws {
+        try save(value, account: twelveDataAccount)
+    }
+
+    private static func aiProfileAccount(_ profileID: UUID) -> String {
+        "provider-api-key.\(profileID.uuidString.lowercased())"
+    }
+
+    private static func read(account: String) throws -> String {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -45,7 +100,7 @@ enum AIIMEKeychain {
         return value
     }
 
-    static func saveAPIKey(_ value: String) throws {
+    private static func save(_ value: String, account: String) throws {
         let baseQuery: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,

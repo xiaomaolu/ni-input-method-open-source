@@ -7,9 +7,12 @@ DISPLAY_NAME="Ni输入法"
 BUNDLE_ID="com.bluuemp.inputmethod.aiime"
 INPUT_MODE_ID="$BUNDLE_ID.pinyin"
 BUILD_CONFIGURATION="${AIIME_BUILD_CONFIGURATION:-debug}"
+UNIVERSAL_BUILD="${AIIME_UNIVERSAL_BUILD:-0}"
+BUILD_IDENTIFIER="${AIIME_BUILD_IDENTIFIER:-development}"
 
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-BUILD_PATH="$PROJECT_ROOT/.build"
+BUILD_PATH="${AIIME_BUILD_PATH:-$PROJECT_ROOT/.build}"
+UNIVERSAL_APP_BINARY="$BUILD_PATH/aiime-universal/$APP_NAME"
 STAGE_ROOT="${AIIME_STAGE_ROOT:-$BUILD_PATH/aiime-stage}"
 APP_BUNDLE="$STAGE_ROOT/$APP_NAME.app"
 APP_CONTENTS="$APP_BUNDLE/Contents"
@@ -89,24 +92,71 @@ build_input_method() {
     mkdir -p "$smoke_user_data"
     DYLD_LIBRARY_PATH="$PROJECT_ROOT/Vendor/librime/lib" \
         "$smoke_binary" "$PROJECT_ROOT/resources/rime" "$smoke_user_data"
-    swift build \
-        --package-path "$PROJECT_ROOT" \
-        --scratch-path "$BUILD_PATH" \
-        --configuration "$BUILD_CONFIGURATION" \
-        --product "$APP_NAME"
+    if [[ "$UNIVERSAL_BUILD" == "1" ]]; then
+        local arm_triple="arm64-apple-macosx14.0"
+        local intel_triple="x86_64-apple-macosx14.0"
+        local arm_binary intel_binary
+
+        # SwiftPM's combined `--arch arm64 --arch x86_64` path can leave its
+        # SwiftBuild service waiting forever before starting a compiler task.
+        # Build each target triple deterministically, then merge the products.
+        swift build \
+            --package-path "$PROJECT_ROOT" \
+            --scratch-path "$BUILD_PATH" \
+            --configuration "$BUILD_CONFIGURATION" \
+            --triple "$arm_triple" \
+            --product "$APP_NAME"
+        arm_binary="$(swift build \
+            --package-path "$PROJECT_ROOT" \
+            --scratch-path "$BUILD_PATH" \
+            --configuration "$BUILD_CONFIGURATION" \
+            --triple "$arm_triple" \
+            --show-bin-path)/$APP_NAME"
+
+        swift build \
+            --package-path "$PROJECT_ROOT" \
+            --scratch-path "$BUILD_PATH" \
+            --configuration "$BUILD_CONFIGURATION" \
+            --triple "$intel_triple" \
+            --product "$APP_NAME"
+        intel_binary="$(swift build \
+            --package-path "$PROJECT_ROOT" \
+            --scratch-path "$BUILD_PATH" \
+            --configuration "$BUILD_CONFIGURATION" \
+            --triple "$intel_triple" \
+            --show-bin-path)/$APP_NAME"
+
+        mkdir -p "$(dirname "$UNIVERSAL_APP_BINARY")"
+        lipo -create "$arm_binary" "$intel_binary" \
+            -output "$UNIVERSAL_APP_BINARY"
+        lipo "$UNIVERSAL_APP_BINARY" -verify_arch arm64 x86_64
+    else
+        swift build \
+            --package-path "$PROJECT_ROOT" \
+            --scratch-path "$BUILD_PATH" \
+            --configuration "$BUILD_CONFIGURATION" \
+            --product "$APP_NAME"
+    fi
 }
 
 stage_bundle() {
     local build_binary
-    build_binary="$(swift build \
-        --package-path "$PROJECT_ROOT" \
-        --scratch-path "$BUILD_PATH" \
-        --configuration "$BUILD_CONFIGURATION" \
-        --show-bin-path)/$APP_NAME"
+    if [[ "$UNIVERSAL_BUILD" == "1" ]]; then
+        build_binary="$UNIVERSAL_APP_BINARY"
+    else
+        build_binary="$(swift build \
+            --package-path "$PROJECT_ROOT" \
+            --scratch-path "$BUILD_PATH" \
+            --configuration "$BUILD_CONFIGURATION" \
+            --show-bin-path)/$APP_NAME"
+    fi
 
     cleanup_staged_bundle
     mkdir -p "$APP_MACOS" "$APP_RESOURCES" "$APP_FRAMEWORKS"
     cp "$build_binary" "$APP_BINARY"
+    if [[ "$UNIVERSAL_BUILD" == "1" ]]; then
+        lipo "$APP_BINARY" -verify_arch arm64 x86_64
+    fi
     cp "$PROJECT_ROOT/Vendor/librime/lib/librime.1.17.0.dylib" \
         "$APP_FRAMEWORKS/librime.1.dylib"
     local sparkle_framework
@@ -119,6 +169,8 @@ stage_bundle() {
     # by dyld and by Sparkle's own code-signing validation.
     ditto "$sparkle_framework" "$APP_FRAMEWORKS/Sparkle.framework"
     cp "$PLIST_TEMPLATE" "$APP_CONTENTS/Info.plist"
+    plutil -replace AIIMEBuildIdentifier -string "$BUILD_IDENTIFIER" \
+        "$APP_CONTENTS/Info.plist"
     xcrun swift "$PROJECT_ROOT/script/generate_icons.swift" \
         "$APP_RESOURCES"
     ditto "$PROJECT_ROOT/resources/en.lproj" \
@@ -218,11 +270,14 @@ stage_bundle() {
         == "true" ]]
     [[ "$(plutil -extract CFBundleDisplayName raw "$plist")" \
         == "$DISPLAY_NAME" ]]
+    [[ "$(plutil -extract AIIMEBuildIdentifier raw "$plist")" \
+        == "$BUILD_IDENTIFIER" ]]
     [[ "$(/usr/libexec/PlistBuddy \
         -c "Print :$INPUT_MODE_ID" \
         "$APP_RESOURCES/zh-Hans.lproj/InfoPlist.strings")" \
         == "$DISPLAY_NAME" ]]
-    [[ "$(plutil -extract LSBackgroundOnly raw "$plist")" == "true" ]]
+    [[ "$(plutil -extract LSUIElement raw "$plist")" == "true" ]]
+    ! plutil -extract LSBackgroundOnly raw "$plist" >/dev/null 2>&1
     [[ "$(plutil -extract CFBundleDevelopmentRegion raw "$plist")" \
         == "zh-Hans" ]]
     [[ "$(plutil -extract SUFeedURL raw "$plist")" == https://* ]]
@@ -238,10 +293,12 @@ stage_bundle() {
         | awk '/hasAlpha:/ { print $2 }')" == "yes" ]]
     "$APP_BINARY" --diagnose-bundle
     "$APP_BINARY" --diagnose-session
+    "$APP_BINARY" --diagnose-candidate-window
     "$APP_BINARY" --diagnose-settings
     "$APP_BINARY" --diagnose-updater
-    otool -L "$APP_BINARY" | grep -Fq \
-        '@rpath/Sparkle.framework/Versions/B/Sparkle'
+    local linked_libraries
+    linked_libraries="$(otool -L "$APP_BINARY")"
+    [[ "$linked_libraries" == *'@rpath/Sparkle.framework/Versions/B/Sparkle'* ]]
 }
 
 install_bundle() {
@@ -269,9 +326,14 @@ launch_input_method() {
     xcrun swift "$PROJECT_ROOT/script/inspect_input_sources.swift" \
         --register "$INSTALLED_BUNDLE" "$INPUT_MODE_ID"
 
-    if [[ "$RESTORE_AIIME_SELECTION" == true ]]; then
+    if [[ "$RESTORE_AIIME_SELECTION" == true &&
+        "${AIIME_ALLOW_PROGRAMMATIC_SOURCE_SELECTION:-0}" == "1" ]]; then
         xcrun swift "$PROJECT_ROOT/script/inspect_input_sources.swift" \
             --select "$INPUT_MODE_ID" >/dev/null
+    elif [[ "$RESTORE_AIIME_SELECTION" == true ]]; then
+        echo "Build installed. Select Ni输入法 once from the macOS input menu."
+        echo "Automatic TIS selection is intentionally disabled because macOS 26+"
+        echo "can route the first session as raw ASCII after programmatic selection."
     fi
 }
 

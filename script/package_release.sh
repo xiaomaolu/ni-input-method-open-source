@@ -8,6 +8,7 @@ PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VERSION="$(plutil -extract CFBundleShortVersionString raw \
     "$PROJECT_ROOT/resources/AIIME-Info.plist")"
 ARTIFACT_SUFFIX="${AIIME_ARTIFACT_SUFFIX:-}"
+BUILD_IDENTIFIER="${AIIME_BUILD_IDENTIFIER:-$VERSION${ARTIFACT_SUFFIX:-release}-$(date -u +%Y%m%dT%H%M%SZ)}"
 RELEASE_ROOT="$PROJECT_ROOT/dist/release"
 WORK_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/aiime-release.XXXXXX")"
 STAGE_ROOT="$WORK_ROOT/stage"
@@ -50,8 +51,10 @@ if [[ -z "$installer_identity" ]]; then
 fi
 
 AIIME_BUILD_CONFIGURATION=release \
+AIIME_UNIVERSAL_BUILD=1 \
 AIIME_SIGNING_IDENTITY="$developer_id_identity" \
 AIIME_STAGE_ROOT="$STAGE_ROOT" \
+AIIME_BUILD_IDENTIFIER="$BUILD_IDENTIFIER" \
     "$PROJECT_ROOT/script/build_and_run.sh" --stage-only
 unregister_release_work_copies
 
@@ -66,13 +69,20 @@ done < <(find "$RELEASE_ROOT" "$PROJECT_ROOT/dist/$APP_NAME.app" \
 rm -rf "$RELEASE_ROOT"
 rm -rf "$PROJECT_ROOT/dist/$APP_NAME.app"
 rm -f "$UPDATE_PACKAGE_PATH"
-mkdir -p "$RELEASE_ROOT" "$PAYLOAD_ROOT/Library/Input Methods" "$DMG_SOURCE"
+mkdir -p \
+    "$RELEASE_ROOT" \
+    "$PAYLOAD_ROOT/Library/Input Methods" \
+    "$PAYLOAD_ROOT/Library/LaunchAgents" \
+    "$DMG_SOURCE"
 
 # Build a complete destination-root payload. The explicit component policy
 # disables Installer's bundle-ID-based relocation, which otherwise places a
 # migrated input method under AIIME.localized/AIIME.app where TIS cannot see it.
 ditto --norsrc "$STAGED_APP" \
     "$PAYLOAD_ROOT/Library/Input Methods/$APP_NAME.app"
+install -m 644 \
+    "$PROJECT_ROOT/resources/com.bluuemp.inputmethod.aiime.registration.plist" \
+    "$PAYLOAD_ROOT/Library/LaunchAgents/com.bluuemp.inputmethod.aiime.registration.plist"
 unregister_release_work_copies
 
 pkgbuild \
@@ -89,6 +99,7 @@ pkgbuild \
 pkgutil --expand-full "$COMPONENT_PACKAGE_PATH" "$PACKAGE_EXPANSION"
 PACKAGE_INFO="$PACKAGE_EXPANSION/PackageInfo"
 EXPECTED_PAYLOAD="$PACKAGE_EXPANSION/Payload/Library/Input Methods/$APP_NAME.app"
+EXPECTED_REGISTRATION_AGENT="$PACKAGE_EXPANSION/Payload/Library/LaunchAgents/com.bluuemp.inputmethod.aiime.registration.plist"
 
 # Merely expanding or inspecting an app bundle can make LaunchServices index
 # the temporary payload. Remove that record immediately; otherwise IMK can
@@ -106,6 +117,18 @@ if find "$PACKAGE_EXPANSION/Payload" -type d -name '*.localized' | grep -q .; th
     exit 1
 fi
 test -x "$EXPECTED_PAYLOAD/Contents/MacOS/$APP_NAME"
+test -f "$EXPECTED_REGISTRATION_AGENT"
+plutil -lint "$EXPECTED_REGISTRATION_AGENT"
+[[ "$(plutil -extract Label raw "$EXPECTED_REGISTRATION_AGENT")" \
+    == "com.bluuemp.inputmethod.aiime.registration" ]]
+[[ "$(plutil -extract ProgramArguments.0 raw "$EXPECTED_REGISTRATION_AGENT")" \
+    == "/Library/Input Methods/AIIME.app/Contents/MacOS/AIIME" ]]
+[[ "$(plutil -extract ProgramArguments.1 raw "$EXPECTED_REGISTRATION_AGENT")" \
+    == "--ensure-input-source-registration" ]]
+lipo "$EXPECTED_PAYLOAD/Contents/MacOS/$APP_NAME" \
+    -verify_arch arm64 x86_64
+lipo "$EXPECTED_PAYLOAD/Contents/Frameworks/librime.1.dylib" \
+    -verify_arch arm64 x86_64
 test -f "$EXPECTED_PAYLOAD/Contents/Frameworks/Sparkle.framework/Versions/B/Sparkle"
 test -f "$EXPECTED_PAYLOAD/Contents/Resources/Assets.car"
 test -f "$EXPECTED_PAYLOAD/Contents/Resources/AIIMEAppIcon.icns"
@@ -130,10 +153,14 @@ test ! -e "$EXPECTED_PAYLOAD/Contents/Resources/InfoPlist.strings"
     "$EXPECTED_PAYLOAD/Contents/Info.plist")" == "AIIMEAppIcon" ]]
 [[ "$(plutil -extract CFBundleDisplayName raw \
     "$EXPECTED_PAYLOAD/Contents/Info.plist")" == "$DISPLAY_NAME" ]]
+[[ "$(plutil -extract AIIMEBuildIdentifier raw \
+    "$EXPECTED_PAYLOAD/Contents/Info.plist")" == "$BUILD_IDENTIFIER" ]]
 [[ "$(plutil -extract LSHasLocalizedDisplayName raw \
     "$EXPECTED_PAYLOAD/Contents/Info.plist")" == "true" ]]
-[[ "$(plutil -extract LSBackgroundOnly raw \
+[[ "$(plutil -extract LSUIElement raw \
     "$EXPECTED_PAYLOAD/Contents/Info.plist")" == "true" ]]
+! plutil -extract LSBackgroundOnly raw \
+    "$EXPECTED_PAYLOAD/Contents/Info.plist" >/dev/null 2>&1
 [[ "$(plutil -extract CFBundleDevelopmentRegion raw \
     "$EXPECTED_PAYLOAD/Contents/Info.plist")" == "zh-Hans" ]]
 [[ "$(plutil -extract SUFeedURL raw \
@@ -148,9 +175,11 @@ test ! -e "$EXPECTED_PAYLOAD/Contents/Resources/InfoPlist.strings"
     -c 'Print :com.bluuemp.inputmethod.aiime.pinyin' \
     "$EXPECTED_PAYLOAD/Contents/Resources/zh-Hans.lproj/InfoPlist.strings")" \
     == "$DISPLAY_NAME" ]]
+ASSET_CATALOG_INFO="$WORK_ROOT/asset-catalog-info.json"
 /usr/bin/xcrun assetutil --info \
     "$EXPECTED_PAYLOAD/Contents/Resources/Assets.car" \
-    | grep -Fq '"Name" : "AIIMEAppIcon"'
+    > "$ASSET_CATALOG_INFO"
+grep -Fq '"Name" : "AIIMEAppIcon"' "$ASSET_CATALOG_INFO"
 codesign --verify --deep --strict "$EXPECTED_PAYLOAD"
 "$EXPECTED_PAYLOAD/Contents/MacOS/$APP_NAME" --diagnose-engine
 "$EXPECTED_PAYLOAD/Contents/MacOS/$APP_NAME" --diagnose-session
@@ -163,6 +192,9 @@ grep -Fq 'inputText:key:modifiers:client:' "$BINARY_STRINGS"
 grep -Fq 'inputText:client:' "$BINARY_STRINGS"
 grep -Fq 'didCommandBySelector:client:' "$BINARY_STRINGS"
 grep -Fq 'AIIMEInputSession' "$BINARY_STRINGS"
+grep -Fq -- '--register-input-source-bundle' "$BINARY_STRINGS"
+grep -Fq -- '--ensure-input-source-registration' "$BINARY_STRINGS"
+grep -Fq -- '--diagnose-input-source-registration' "$BINARY_STRINGS"
 echo "Verified package destination: /Library/Input Methods/$APP_NAME.app"
 
 "$LSREGISTER" -u "$EXPECTED_PAYLOAD" >/dev/null 2>&1 || true
@@ -221,4 +253,6 @@ unregister_release_work_copies
 echo "Release image created at: $DMG_PATH"
 echo "Sparkle update package created at: $UPDATE_PACKAGE_PATH"
 echo "The app, installer package, and DMG are Developer ID signed."
+echo "Before publishing, install this exact build and run:"
+echo "  script/verify_candidate_window_runtime.sh --wait 30"
 echo "Run script/notarize_release.sh before preparing or publishing update assets."

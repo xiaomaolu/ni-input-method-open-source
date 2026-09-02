@@ -15,6 +15,11 @@ enum InlineTranslationAccessibilitySelectionResult: Equatable {
 /// only the focused element's selection; InputMethodKit still owns the single
 /// final text insertion.
 enum InlineTranslationAccessibilityBridge {
+    private struct FocusedTarget {
+        let element: AXUIElement?
+        let pid: pid_t
+    }
+
     private static let logger = Logger(
         subsystem: "com.bluuemp.inputmethod.aiime",
         category: "InlineTranslationAccessibility"
@@ -43,11 +48,10 @@ enum InlineTranslationAccessibilityBridge {
             return .unsupported
         }
 
-        let systemWideElement = AXUIElementCreateSystemWide()
-        guard let focusedElement = copyElementAttribute(
-            kAXFocusedUIElementAttribute as CFString,
-            from: systemWideElement
-        ) else {
+        guard
+            let target = focusedTarget(),
+            let focusedElement = target.element
+        else {
             logger.error("Focused Accessibility element is unavailable")
             return .unsupported
         }
@@ -134,17 +138,13 @@ enum InlineTranslationAccessibilityBridge {
             .backwardStepCount(source: source)
         guard stepCount > 0 else { return .unsupported }
 
-        let systemWideElement = AXUIElementCreateSystemWide()
-        guard let focusedElement = copyElementAttribute(
-            kAXFocusedUIElementAttribute as CFString,
-            from: systemWideElement
-        ) else {
-            logger.error("Keyboard fallback has no focused Accessibility element")
+        guard let target = focusedTarget() else {
+            logger.error("Keyboard fallback could not resolve the focused app")
             return .unsupported
         }
-        var targetPID: pid_t = 0
+        let focusedElement = target.element
+        let targetPID = target.pid
         guard
-            AXUIElementGetPid(focusedElement, &targetPID) == .success,
             targetPID > 0,
             targetPID != pid_t(ProcessInfo.processInfo.processIdentifier),
             let eventSource = CGEventSource(stateID: .combinedSessionState)
@@ -184,10 +184,12 @@ enum InlineTranslationAccessibilityBridge {
             "Keyboard fallback posted selection steps=\(stepCount, privacy: .public) pid=\(targetPID, privacy: .public)"
         )
 
-        if let selectedText = copyAttribute(
-            kAXSelectedTextAttribute as CFString,
-            from: focusedElement
-        ) as? String {
+        if let focusedElement,
+            let selectedText = copyAttribute(
+                kAXSelectedTextAttribute as CFString,
+                from: focusedElement
+            ) as? String
+        {
             if selectedText == source {
                 return .selected
             }
@@ -199,18 +201,14 @@ enum InlineTranslationAccessibilityBridge {
     }
 
     static func restoreCaretAfterSelection() {
-        let systemWideElement = AXUIElementCreateSystemWide()
-        guard let focusedElement = copyElementAttribute(
-            kAXFocusedUIElementAttribute as CFString,
-            from: systemWideElement
-        ) else {
-            return
-        }
+        guard let target = focusedTarget() else { return }
 
-        if let selectionValue = copyAttribute(
-            kAXSelectedTextRangeAttribute as CFString,
-            from: focusedElement
-        ), let selection = range(from: selectionValue), selection.length > 0 {
+        if let focusedElement = target.element,
+            let selectionValue = copyAttribute(
+                kAXSelectedTextRangeAttribute as CFString,
+                from: focusedElement
+            ), let selection = range(from: selectionValue), selection.length > 0
+        {
             var caretRange = CFRange(
                 location: selection.location + selection.length,
                 length: 0
@@ -226,14 +224,70 @@ enum InlineTranslationAccessibilityBridge {
             }
         }
 
-        var targetPID: pid_t = 0
-        guard
-            AXUIElementGetPid(focusedElement, &targetPID) == .success,
-            targetPID > 0
-        else {
-            return
+        restoreCaretAfterKeyboardSelection(targetPID: target.pid)
+    }
+
+    /// Input-method processes do not always receive
+    /// `kAXFocusedUIElementAttribute` from the system-wide element. Chromium,
+    /// Electron and WeChat are common examples. Resolve the focused app as a
+    /// second route and retain its PID even when it does not expose a focused
+    /// child. The PID is sufficient for the permission-gated keyboard
+    /// selection fallback, whose result is verified by IMK before insertion.
+    private static func focusedTarget() -> FocusedTarget? {
+        let ownPID = pid_t(ProcessInfo.processInfo.processIdentifier)
+        let systemWideElement = AXUIElementCreateSystemWide()
+
+        if let focusedElement = copyElementAttribute(
+            kAXFocusedUIElementAttribute as CFString,
+            from: systemWideElement
+        ), let target = target(for: focusedElement), target.pid != ownPID {
+            return target
         }
-        restoreCaretAfterKeyboardSelection(targetPID: targetPID)
+
+        if let focusedApplication = copyElementAttribute(
+            kAXFocusedApplicationAttribute as CFString,
+            from: systemWideElement
+        ), let applicationTarget = target(for: focusedApplication),
+            applicationTarget.pid != ownPID
+        {
+            let focusedElement = copyElementAttribute(
+                kAXFocusedUIElementAttribute as CFString,
+                from: focusedApplication
+            )
+            logger.debug(
+                "Resolved focused app through AX application pid=\(applicationTarget.pid, privacy: .public) child=\(focusedElement != nil, privacy: .public)"
+            )
+            return FocusedTarget(
+                element: focusedElement,
+                pid: applicationTarget.pid
+            )
+        }
+
+        guard
+            let frontmostApplication = NSWorkspace.shared.frontmostApplication,
+            frontmostApplication.processIdentifier > 0,
+            frontmostApplication.processIdentifier != ownPID
+        else {
+            return nil
+        }
+        let pid = frontmostApplication.processIdentifier
+        let applicationElement = AXUIElementCreateApplication(pid)
+        let focusedElement = copyElementAttribute(
+            kAXFocusedUIElementAttribute as CFString,
+            from: applicationElement
+        )
+        logger.debug(
+            "Resolved focused app through NSWorkspace pid=\(pid, privacy: .public) child=\(focusedElement != nil, privacy: .public)"
+        )
+        return FocusedTarget(element: focusedElement, pid: pid)
+    }
+
+    private static func target(for element: AXUIElement) -> FocusedTarget? {
+        var pid: pid_t = 0
+        guard AXUIElementGetPid(element, &pid) == .success, pid > 0 else {
+            return nil
+        }
+        return FocusedTarget(element: element, pid: pid)
     }
 
     private static func restoreCaretAfterKeyboardSelection(targetPID: pid_t) {

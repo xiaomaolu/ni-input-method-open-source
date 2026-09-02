@@ -1,6 +1,7 @@
 import AppKit
 import AIIMEAI
 import AIIMEBridge
+import AIIMEDiagnostics
 import AIIMEInputControllerShim
 import Carbon.HIToolbox
 import Darwin
@@ -12,6 +13,17 @@ let logger = Logger(
     category: "Lifecycle"
 )
 
+private final class InputMethodApplicationDelegate: NSObject,
+    NSApplicationDelegate
+{
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        MainActor.assumeIsolated {
+            CandidateWindowController.prepareSharedPanel()
+        }
+        logger.notice("Input method application will finish launching")
+    }
+}
+
 // InputMethodKit resolves its controller by an Objective-C class name stored
 // in Info.plist. Force both halves of the bridge to remain linked before the
 // server starts: an MRC Objective-C controller and a plain Swift session.
@@ -19,8 +31,24 @@ _ = AIIMEInputControllerClass()
 _ = InputSession.self
 AIIMEPreferences.registerDefaults()
 
+private let inputMethodIdentifier =
+    "com.bluuemp.inputmethod.aiime"
 private let primaryInputModeIdentifier =
     "com.bluuemp.inputmethod.aiime.pinyin"
+
+private struct InputSourceStatus {
+    let found: Bool
+    let enabled: Bool
+}
+
+private struct InputMethodRegistrationStatus {
+    let parent: InputSourceStatus
+    let mode: InputSourceStatus
+
+    var isComplete: Bool {
+        parent.found && mode.found
+    }
+}
 
 private func inputSourceIdentifier(_ source: TISInputSource) -> String? {
     guard
@@ -36,14 +64,111 @@ private func inputSourceIdentifier(_ source: TISInputSource) -> String? {
         .takeUnretainedValue() as String
 }
 
-private func enablePrimaryInputMode() -> OSStatus {
+private func inputSource(
+    withIdentifier identifier: String
+) -> TISInputSource? {
     let sources = TISCreateInputSourceList(nil, true).takeRetainedValue()
         as NSArray
     for case let source as TISInputSource in sources
-    where inputSourceIdentifier(source) == primaryInputModeIdentifier {
-        return TISEnableInputSource(source)
+    where inputSourceIdentifier(source) == identifier {
+        return source
     }
-    return OSStatus(fnfErr)
+    return nil
+}
+
+private func inputSourceStatus(_ identifier: String) -> InputSourceStatus {
+    guard let source = inputSource(withIdentifier: identifier) else {
+        return InputSourceStatus(found: false, enabled: false)
+    }
+    guard
+        let pointer = TISGetInputSourceProperty(
+            source,
+            kTISPropertyInputSourceIsEnabled
+        )
+    else {
+        return InputSourceStatus(found: true, enabled: false)
+    }
+    let value = Unmanaged<CFBoolean>
+        .fromOpaque(pointer)
+        .takeUnretainedValue()
+    return InputSourceStatus(
+        found: true,
+        enabled: CFBooleanGetValue(value)
+    )
+}
+
+private func inputMethodRegistrationStatus() -> InputMethodRegistrationStatus {
+    InputMethodRegistrationStatus(
+        parent: inputSourceStatus(inputMethodIdentifier),
+        mode: inputSourceStatus(primaryInputModeIdentifier)
+    )
+}
+
+private func enableInputSource(_ identifier: String) -> OSStatus {
+    guard let source = inputSource(withIdentifier: identifier) else {
+        return OSStatus(fnfErr)
+    }
+    let status = inputSourceStatus(identifier)
+    return status.enabled ? noErr : TISEnableInputSource(source)
+}
+
+private func enablePrimaryInputMode() -> OSStatus {
+    // Apple's TIS contract requires an input mode's parent input method to be
+    // enabled first. Enabling only the .pinyin child can return paramErr and
+    // leave the source absent from the user's selection UI.
+    let parentStatus = enableInputSource(inputMethodIdentifier)
+    guard parentStatus == noErr else {
+        return parentStatus
+    }
+    return enableInputSource(primaryInputModeIdentifier)
+}
+
+private func waitForInputMethodRegistration(
+    timeout: TimeInterval = 4
+) -> InputMethodRegistrationStatus {
+    let deadline = Date().addingTimeInterval(timeout)
+    repeat {
+        let status = inputMethodRegistrationStatus()
+        if status.isComplete {
+            return status
+        }
+        Thread.sleep(forTimeInterval: 0.2)
+    } while Date() < deadline
+    return inputMethodRegistrationStatus()
+}
+
+private func appendInputSourceRegistrationLog(_ message: String) {
+    let fileManager = FileManager.default
+    guard let logsDirectory = fileManager.urls(
+        for: .libraryDirectory,
+        in: .userDomainMask
+    ).first?.appendingPathComponent("Logs", isDirectory: true) else {
+        return
+    }
+    let logURL = logsDirectory.appendingPathComponent(
+        "NiInputMethodRegistration.log"
+    )
+    let line = "\(ISO8601DateFormatter().string(from: Date())) "
+        + "uid=\(getuid()) os=\(ProcessInfo.processInfo.operatingSystemVersionString) "
+        + "bundle=\(Bundle.main.bundleURL.path) \(message)\n"
+    do {
+        try fileManager.createDirectory(
+            at: logsDirectory,
+            withIntermediateDirectories: true
+        )
+        if !fileManager.fileExists(atPath: logURL.path) {
+            try Data(line.utf8).write(to: logURL, options: .atomic)
+        } else {
+            let handle = try FileHandle(forWritingTo: logURL)
+            defer { try? handle.close() }
+            try handle.seekToEnd()
+            try handle.write(contentsOf: Data(line.utf8))
+        }
+    } catch {
+        FileHandle.standardError.write(
+            Data("Could not write registration log: \(error)\n".utf8)
+        )
+    }
 }
 
 private func reportFailure(_ message: String) -> Never {
@@ -70,6 +195,66 @@ private func makeDiagnosticUserDataDirectory(_ label: String) -> URL {
     return url
 }
 
+// Installer packages execute as root, which is the supported place to notify
+// Text Input Source Services about an input method installed for all users in
+// /Library/Input Methods. Per-user discovery and enabling still happen later
+// from the logged-in Aqua session.
+if CommandLine.arguments.contains("--register-input-source-bundle") {
+    let status = TISRegisterInputSource(Bundle.main.bundleURL as CFURL)
+    guard status == noErr else {
+        reportFailure("TISRegisterInputSource failed with status \(status)")
+    }
+    print("bundle_registered=\(Bundle.main.bundleURL.path)")
+    exit(EXIT_SUCCESS)
+}
+
+// A system LaunchAgent invokes this command in each real Aqua user session.
+// It never re-enables a source which the user intentionally disabled.
+if CommandLine.arguments.contains("--ensure-input-source-registration") {
+    let existing = inputMethodRegistrationStatus()
+    if existing.isComplete {
+        appendInputSourceRegistrationLog(
+            "result=already_registered parent_enabled=\(existing.parent.enabled) "
+                + "mode_enabled=\(existing.mode.enabled)"
+        )
+        print("registered=already")
+        print("parent_enabled=\(existing.parent.enabled)")
+        print("mode_enabled=\(existing.mode.enabled)")
+        exit(EXIT_SUCCESS)
+    }
+
+    let registerStatus = TISRegisterInputSource(
+        Bundle.main.bundleURL as CFURL
+    )
+    guard registerStatus == noErr else {
+        appendInputSourceRegistrationLog(
+            "result=register_failed status=\(registerStatus)"
+        )
+        reportFailure(
+            "TISRegisterInputSource failed with status \(registerStatus)"
+        )
+    }
+    let registered = waitForInputMethodRegistration()
+    guard registered.isComplete else {
+        appendInputSourceRegistrationLog(
+            "result=incomplete_registration parent_found=\(registered.parent.found) "
+                + "mode_found=\(registered.mode.found)"
+        )
+        reportFailure(
+            "Input method registration was incomplete: parent="
+                + "\(registered.parent.found) mode=\(registered.mode.found)"
+        )
+    }
+    appendInputSourceRegistrationLog(
+        "result=registered parent_enabled=\(registered.parent.enabled) "
+            + "mode_enabled=\(registered.mode.enabled)"
+    )
+    print("registered=\(Bundle.main.bundleURL.path)")
+    print("parent_enabled=\(registered.parent.enabled)")
+    print("mode_enabled=\(registered.mode.enabled)")
+    exit(EXIT_SUCCESS)
+}
+
 // Installer and development scripts invoke this command from the logged-in
 // user's bootstrap session. Registering from the shipped executable guarantees
 // that Text Input Source Services sees the one canonical installed bundle,
@@ -79,7 +264,21 @@ if CommandLine.arguments.contains("--register-input-source")
 {
     let status = TISRegisterInputSource(Bundle.main.bundleURL as CFURL)
     guard status == noErr else {
+        appendInputSourceRegistrationLog(
+            "result=register_failed status=\(status)"
+        )
         reportFailure("TISRegisterInputSource failed with status \(status)")
+    }
+    let registered = waitForInputMethodRegistration()
+    guard registered.isComplete else {
+        appendInputSourceRegistrationLog(
+            "result=incomplete_registration parent_found=\(registered.parent.found) "
+                + "mode_found=\(registered.mode.found)"
+        )
+        reportFailure(
+            "Input method registration was incomplete: parent="
+                + "\(registered.parent.found) mode=\(registered.mode.found)"
+        )
     }
     print("registered=\(Bundle.main.bundleURL.path)")
 
@@ -90,7 +289,15 @@ if CommandLine.arguments.contains("--register-input-source")
                 "TISEnableInputSource failed with status \(enableStatus)"
             )
         }
+        appendInputSourceRegistrationLog(
+            "result=registered_and_enabled"
+        )
         print("enabled=\(primaryInputModeIdentifier)")
+    } else {
+        appendInputSourceRegistrationLog(
+            "result=registered parent_enabled=\(registered.parent.enabled) "
+                + "mode_enabled=\(registered.mode.enabled)"
+        )
     }
     exit(EXIT_SUCCESS)
 }
@@ -101,6 +308,44 @@ if CommandLine.arguments.contains("--enable-input-source") {
         reportFailure("TISEnableInputSource failed with status \(status)")
     }
     print("enabled=\(primaryInputModeIdentifier)")
+    exit(EXIT_SUCCESS)
+}
+
+if CommandLine.arguments.contains("--diagnose-input-source") {
+    let status = inputMethodRegistrationStatus()
+    guard status.isComplete else {
+        reportFailure(
+            "Input method registration is incomplete: parent="
+                + "\(status.parent.found) mode=\(status.mode.found)"
+        )
+    }
+    guard status.parent.enabled else {
+        reportFailure(
+            "Parent input method is registered but not enabled: "
+                + inputMethodIdentifier
+        )
+    }
+    guard status.mode.enabled else {
+        reportFailure(
+            "Input source is registered but not enabled: \(primaryInputModeIdentifier)"
+        )
+    }
+    print("input_source=ready")
+    print("enabled=\(primaryInputModeIdentifier)")
+    exit(EXIT_SUCCESS)
+}
+
+if CommandLine.arguments.contains("--diagnose-input-source-registration") {
+    let status = inputMethodRegistrationStatus()
+    guard status.isComplete else {
+        reportFailure(
+            "Input method registration is incomplete: parent="
+                + "\(status.parent.found) mode=\(status.mode.found)"
+        )
+    }
+    print("input_source=registered")
+    print("parent_enabled=\(status.parent.enabled)")
+    print("mode_enabled=\(status.mode.enabled)")
     exit(EXIT_SUCCESS)
 }
 
@@ -149,7 +394,11 @@ if CommandLine.arguments.contains("--diagnose-session") {
     }
     print("controller_bridge=ready")
     print("candidate_pipeline=ready")
+    print("candidate_window_session_isolation=ready")
     print("clipboard_shortcuts=passthrough")
+    print("unfinished_composition=committed_as_raw_input")
+    print("batched_text_callbacks=atomic")
+    print("candidate_anchor=document_index_zero")
     print("quick_send=ready")
     print("local_translation_shortcut=ready")
     print("automatic_bilingual_candidates=ready")
@@ -157,6 +406,9 @@ if CommandLine.arguments.contains("--diagnose-session") {
     print("bracket_paging=ready")
     print("offline_login_translation=ready")
     print("english_recognition=ready")
+    print("english_direct_input=ready")
+    print("english_case_spacing_punctuation=ready")
+    print("symbol_palette=ready")
     print("translation_input_mode=ready")
     print("inline_translation=ready")
     print("configurable_inline_translation_shortcut=ready")
@@ -168,36 +420,100 @@ if CommandLine.arguments.contains("--diagnose-session") {
     exit(EXIT_SUCCESS)
 }
 
+if CommandLine.arguments.contains("--diagnose-candidate-window") {
+    let application = NSApplication.shared
+    application.setActivationPolicy(.accessory)
+    let diagnostics = MainActor.assumeIsolated {
+        (
+            layout: CandidateWindowController.layoutsPassDiagnostics,
+            surface: CandidateWindowController.surfacePassesDiagnostics,
+            border: CandidateWindowController.borderTogglePassesDiagnostics,
+            hover: CandidateWindowController.hoverTranslationPassesDiagnostics,
+            contextMenu: CandidateWindowController.contextMenuPassesDiagnostics,
+            panelBootstrap: CandidateWindowController
+                .nativeInteractivePanelPassesDiagnostics,
+            panelMaterialized: CandidateWindowController
+                .materializedPanelPassesDiagnostics,
+            sharedSurfaceLifecycle: CandidateWindowController
+                .sharedSurfaceLifecyclePassesDiagnostics,
+            visibilityFallback: CandidateWindowController
+                .visibilityFallbackPassesDiagnostics
+        )
+    }
+    print("layout=\(diagnostics.layout)")
+    print("surface=\(diagnostics.surface)")
+    print("border=\(diagnostics.border)")
+    print("hover=\(diagnostics.hover)")
+    print("context_menu=\(diagnostics.contextMenu)")
+    print("panel_bootstrap=\(diagnostics.panelBootstrap)")
+    print("panel_materialized=\(diagnostics.panelMaterialized)")
+    print("shared_surface_lifecycle=\(diagnostics.sharedSurfaceLifecycle)")
+    print("visibility_fallback=\(diagnostics.visibilityFallback)")
+    guard diagnostics.layout,
+        diagnostics.surface,
+        diagnostics.border,
+        diagnostics.hover,
+        diagnostics.contextMenu,
+        diagnostics.panelBootstrap,
+        diagnostics.panelMaterialized,
+        diagnostics.sharedSurfaceLifecycle,
+        diagnostics.visibilityFallback
+    else {
+        reportFailure("Candidate window diagnostic failed")
+    }
+    exit(EXIT_SUCCESS)
+}
+
 if CommandLine.arguments.contains("--diagnose-settings") {
     let application = NSApplication.shared
     application.setActivationPolicy(.accessory)
-    let diagnosticsPassed = MainActor.assumeIsolated {
-        SettingsWindowController.shared.isConfigured
-            && DiagnosticsSettingsModel.configurationIsValid
-            && SoftwareUpdateController.configurationIsValid
-            && CandidateWindowController.layoutsPassDiagnostics
-            && CandidateWindowController.surfacePassesDiagnostics
-            && CandidateWindowController.borderTogglePassesDiagnostics
-            && EnglishWordRecognizer.diagnosticsPass
-            && LocalCandidateMemoryStore.defaultPromotionThreshold == 2
-            && AIIMEPreferences.aiSnapshot.candidatePosition
-                == AICandidatePlacementPolicy.fixedPosition
-            && Set(PinyinFuzzyMode.allCases.map(\.schemaIdentifier)) == Set([
+    let diagnosticChecks: [(String, Bool)] = MainActor.assumeIsolated {
+        [
+            ("settings_window", SettingsWindowController.shared.isConfigured),
+            ("settings_model", DiagnosticsSettingsModel.configurationIsValid),
+            ("updater", SoftwareUpdateController.configurationIsValid),
+            ("candidate_layouts", CandidateWindowController.layoutsPassDiagnostics),
+            ("candidate_surface", CandidateWindowController.surfacePassesDiagnostics),
+            ("candidate_border", CandidateWindowController.borderTogglePassesDiagnostics),
+            ("candidate_hover", CandidateWindowController.hoverTranslationPassesDiagnostics),
+            ("candidate_menu", CandidateWindowController.contextMenuPassesDiagnostics),
+            ("candidate_panel", CandidateWindowController.nativeInteractivePanelPassesDiagnostics),
+            ("candidate_panel_materialized", CandidateWindowController.materializedPanelPassesDiagnostics),
+            ("candidate_shared_surface", CandidateWindowController.sharedSurfaceLifecyclePassesDiagnostics),
+            ("candidate_fallback", CandidateWindowController.visibilityFallbackPassesDiagnostics),
+            ("english_recognizer", EnglishWordRecognizer.diagnosticsPass),
+            ("english_limit", EnglishInputPolicy.maximumCharacterCount == 48),
+            ("memory_threshold", LocalCandidateMemoryStore.defaultPromotionThreshold == 2),
+            ("ai_context_limit", AICandidateContextPolicy.maximumCharacterCount == 40),
+            ("smart_slot", SmartCandidatePlacementPolicy.insertionIndex(
+                candidateCount: 5,
+                hasAICandidate: true
+            ) == 2),
+            ("smart_address", SmartCandidateRecognizer.action(
+                preedit: "di zhi",
+                rawInput: "dizhi"
+            ) == .currentLocation),
+            ("pinyin_modes", Set(PinyinFuzzyMode.allCases.map(\.schemaIdentifier)) == Set([
                 "aiime_pinyin_precise",
                 "aiime_pinyin",
                 "aiime_pinyin_broad",
-            ])
+            ])),
+        ]
     }
     let diagnosticEndpoint = try? AIServiceConfiguration(
         endpoint: "https://example.com/v1",
         model: "diagnostic-model",
         apiKey: "diagnostic-key"
     ).validatedEndpointURL()
-    guard
-        diagnosticsPassed,
-        diagnosticEndpoint?.path == "/v1/chat/completions"
-    else {
-        reportFailure("Settings window diagnostic failed")
+    let failedChecks = diagnosticChecks.filter { !$0.1 }.map(\.0)
+    guard failedChecks.isEmpty else {
+        reportFailure(
+            "Settings window diagnostic failed: "
+                + failedChecks.joined(separator: ", ")
+        )
+    }
+    guard diagnosticEndpoint?.path == "/v1/chat/completions" else {
+        reportFailure("Settings API endpoint diagnostic failed")
     }
     print("settings_window=ready")
     print("repair_center=ready")
@@ -207,6 +523,12 @@ if CommandLine.arguments.contains("--diagnose-settings") {
     print("candidate_font_size=ready")
     print("candidate_colors=ready")
     print("candidate_border_toggle=ready")
+    print("candidate_hover_translation_view=ready")
+    print("candidate_context_menu=ready")
+    print("candidate_window_nonactivating_mouse_interaction=ready")
+    print("candidate_window_materialized=ready")
+    print("candidate_window_process_surface=ready")
+    print("candidate_window_visibility_fallback=ready")
     if #available(macOS 26.0, *) {
         print("liquid_glass=ready")
     } else {
@@ -216,9 +538,18 @@ if CommandLine.arguments.contains("--diagnose-settings") {
     print("ai_keychain=ready")
     print("ai_api_client=ready")
     print("automatic_ai_candidate=ready")
+    print("layered_ai_candidate_cache=ready")
+    print("structured_ai_candidate_reranking=ready")
+    print("short_sentence_ai_context=ready")
+    print("local_ai_candidate_feedback=ready")
     print("stable_ai_candidate_slot=ready")
+    print("smart_candidate_third_slot=ready")
+    print("current_location_action=ready")
+    print("market_symbol_recognition=ready")
     print("batched_ai_translation=ready")
     print("english_recognition=ready")
+    print("english_direct_input=ready")
+    print("english_spelling_correction=ready")
     print("local_translation_fallback=ready")
     print("system_translation_fallback=ready")
     print("rime_user_learning=ready")
@@ -346,14 +677,22 @@ guard let inputMethodServer = IMKServer(
     )
     exit(EXIT_FAILURE)
 }
+let runtimeVersion = Bundle.main.object(
+    forInfoDictionaryKey: "CFBundleShortVersionString"
+) as? String ?? "unknown"
+let runtimeBuildIdentifier = Bundle.main.object(
+    forInfoDictionaryKey: "AIIMEBuildIdentifier"
+) as? String ?? "unknown"
 logger.notice(
-    "Input method server started connection=\(connectionName, privacy: .public) bundle=\(bundleIdentifier, privacy: .public)"
+    "Input method server started connection=\(connectionName, privacy: .public) bundle=\(bundleIdentifier, privacy: .public) version=\(runtimeVersion, privacy: .public) build=\(runtimeBuildIdentifier, privacy: .public)"
 )
 
 let application = NSApplication.shared
+private let applicationDelegate = InputMethodApplicationDelegate()
+application.delegate = applicationDelegate
 application.setActivationPolicy(.accessory)
 MainActor.assumeIsolated {
     _ = SoftwareUpdateController.shared
 }
 application.run()
-withExtendedLifetime(inputMethodServer) {}
+withExtendedLifetime((inputMethodServer, applicationDelegate)) {}

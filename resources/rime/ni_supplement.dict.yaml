@@ -13,7 +13,7 @@
 
 ---
 name: ni_supplement
-version: "2026.08.28"
+version: "2026.09.01"
 sort: by_weight
 ...
 
@@ -193,3 +193,33 @@ Cursor	cursor	540000
 Claude Code	claude code	540000
 GitHub Copilot	github copilot	540000
 VS Code	vs code	560000
+
+# 稳定商业场所与生活品牌。这些是通用实体，不依赖单次 AI 猜测。
+万象城	wan xiang cheng	600000
+万象天地	wan xiang tian di	480000
+龙湖天街	long hu tian jie	520000
+太古里	tai gu li	560000
+恒隆广场	heng long guang chang	500000
+来福士	lai fu shi	560000
+银泰城	yin tai cheng	480000
+奥特莱斯	ao te lai si	560000
+山姆会员店	shan mu hui yuan dian	520000
+盒马鲜生	he ma xian sheng	560000
+华润万家	hua run wan jia	520000
+宜家家居	yi jia jia ju	520000
+
+# 常见室内植物与园艺名称。优先收录名称稳定、逐字组词容易误判的词语。
+散尾葵	san wei kui	500000
+龟背竹	gui bei zhu	480000
+琴叶榕	qin ye rong	420000
+虎皮兰	hu pi lan	460000
+鹿角蕨	lu jiao jue	380000
+空气凤梨	kong qi feng li	420000
+鸭脚木	ya jiao mu	360000
+发财树	fa cai shu	460000
+幸福树	xing fu shu	420000
+橡皮树	xiang pi shu	420000
+文竹	wen zhu	420000
+富贵竹	fu gui zhu	440000
+龙血树	long xue shu	380000
+量天尺	liang tian chi	340000

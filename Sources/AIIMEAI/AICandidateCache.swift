@@ -14,30 +14,54 @@ public final class AICandidateCacheStore: @unchecked Sendable {
 
     private let fileURL: URL
     private let maximumRecordCount: Int
+    private let maximumAge: TimeInterval
     private let lock = NSLock()
     private var records: [Record]
 
-    public init(fileURL: URL, maximumRecordCount: Int = 300) {
+    public init(
+        fileURL: URL,
+        maximumRecordCount: Int = 300,
+        maximumAge: TimeInterval = 14 * 24 * 60 * 60
+    ) {
         self.fileURL = fileURL
         self.maximumRecordCount = max(maximumRecordCount, 1)
+        let resolvedMaximumAge = max(maximumAge, 1)
+        self.maximumAge = resolvedMaximumAge
         if
             let data = try? Data(contentsOf: fileURL),
             let decoded = try? JSONDecoder().decode([Record].self, from: data)
         {
-            records = decoded
+            let now = Date()
+            records = decoded.filter {
+                now.timeIntervalSince($0.updatedAt) <= resolvedMaximumAge
+            }
         } else {
             records = []
         }
     }
 
-    public func candidate(for signature: String) -> String? {
+    public func candidate(
+        for signature: String,
+        now: Date = Date()
+    ) -> String? {
         guard !signature.isEmpty else { return nil }
         lock.lock()
-        defer { lock.unlock() }
-        return records
+        let match = records
             .filter { $0.signature == signature }
-            .max { $0.updatedAt < $1.updatedAt }?
-            .candidate
+            .max { $0.updatedAt < $1.updatedAt }
+        guard let match else {
+            lock.unlock()
+            return nil
+        }
+        guard now.timeIntervalSince(match.updatedAt) <= maximumAge else {
+            records.removeAll { $0.signature == signature }
+            let snapshot = records
+            lock.unlock()
+            persist(snapshot)
+            return nil
+        }
+        lock.unlock()
+        return match.candidate
     }
 
     public func store(signature: String, candidate: String) {
@@ -66,6 +90,17 @@ public final class AICandidateCacheStore: @unchecked Sendable {
         let snapshot = records
         lock.unlock()
 
+        persist(snapshot)
+    }
+
+    public func removeAll() {
+        lock.lock()
+        records = []
+        lock.unlock()
+        try? FileManager.default.removeItem(at: fileURL)
+    }
+
+    private func persist(_ snapshot: [Record]) {
         do {
             try FileManager.default.createDirectory(
                 at: fileURL.deletingLastPathComponent(),
@@ -76,12 +111,5 @@ public final class AICandidateCacheStore: @unchecked Sendable {
         } catch {
             // Caching is best effort and must never block candidate delivery.
         }
-    }
-
-    public func removeAll() {
-        lock.lock()
-        records = []
-        lock.unlock()
-        try? FileManager.default.removeItem(at: fileURL)
     }
 }
