@@ -8,31 +8,43 @@ private enum AIServiceConnectionState: Equatable {
     case failure(String)
 }
 
-struct AIServiceSettingsSection: View {
-    @Binding var aiAllowed: Bool
+private enum AIModelDiscoveryState: Equatable {
+    case idle
+    case loading
+    case loaded(Int)
+    case failure(String)
+}
 
-    @StateObject private var profileStore = AIServiceProfilesStore()
+struct AIServiceSettingsSection: View {
+    private static let editorLabelWidth: CGFloat = 112
+    private static let internationalProviders: [AIProvider] = [
+        .openAICompatible, .anthropic, .googleGemini,
+    ]
+    private static let mainlandChinaProviders: [AIProvider] = [
+        .deepSeek, .volcengineArk, .moonshot, .zhipu,
+        .alibabaBailian, .minimax, .siliconFlow,
+    ]
+    private static let gatewayAndLocalProviders: [AIProvider] = [
+        .groq, .openRouter, .ollama,
+    ]
+
+    @ObservedObject var profileStore: AIServiceProfilesStore
     @State private var isEditorExpanded = false
     @State private var apiKey = ""
     @State private var keychainMessage = ""
     @State private var connectionState = AIServiceConnectionState.idle
     @State private var connectionTask: Task<Void, Never>?
+    @State private var discoveredModels: [String] = []
+    @State private var modelDiscoveryState = AIModelDiscoveryState.idle
+    @State private var modelDiscoveryTask: Task<Void, Never>?
+    @State private var modelDiscoveryRequestID = UUID()
 
     private var selectedProvider: AIProvider {
         profileStore.activeProfile.provider
     }
 
     var body: some View {
-        Section("服务") {
-            Toggle(isOn: $aiAllowed) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("当前服务")
-                    Text(currentServiceSummary)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-
+        Section("接口服务管理") {
             LabeledContent("已有服务") {
                 HStack(spacing: 8) {
                     Picker("", selection: activeProfileIDBinding) {
@@ -41,7 +53,7 @@ struct AIServiceSettingsSection: View {
                         }
                     }
                     .labelsHidden()
-                    .frame(minWidth: 220)
+                    .frame(maxWidth: 240)
 
                     Menu {
                         Button {
@@ -67,154 +79,286 @@ struct AIServiceSettingsSection: View {
 
             LabeledContent("添加服务") {
                 Menu {
-                    ForEach(AIProvider.allCases) { provider in
-                        Button(provider.title) {
-                            addProfile(provider)
+                    Section("国际平台") {
+                        ForEach(Self.internationalProviders) { provider in
+                            addProviderButton(provider)
                         }
                     }
+                    Section("国内平台") {
+                        ForEach(Self.mainlandChinaProviders) { provider in
+                            addProviderButton(provider)
+                        }
+                    }
+                    Section("聚合与本地") {
+                        ForEach(Self.gatewayAndLocalProviders) { provider in
+                            addProviderButton(provider)
+                        }
+                    }
+                    Divider()
+                    addProviderButton(.custom)
                 } label: {
                     Label("选择平台", systemImage: "plus.circle")
                 }
             }
 
             DisclosureGroup(isExpanded: $isEditorExpanded) {
-                VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 10) {
                     serviceEditor
-                    connectionResult
-                    if !keychainMessage.isEmpty {
-                        Text(keychainMessage)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
                 }
                 .padding(.top, 10)
             } label: {
                 Label("编辑当前服务", systemImage: "slider.horizontal.3")
             }
-
-            Text("配置会自动保存；每个服务的 API Key 分别保存在 macOS 钥匙串。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
-        .onAppear {
-            loadAPIKeyForActiveProfile()
         }
         .onDisappear {
             connectionTask?.cancel()
             connectionTask = nil
+            modelDiscoveryTask?.cancel()
+            modelDiscoveryTask = nil
         }
         .onChange(of: profileStore.activeProfileID) { _, _ in
-            loadAPIKeyForActiveProfile()
+            resetModelDiscovery()
+            apiKey = ""
+            keychainMessage = ""
             resetConnectionResult()
+            if isEditorExpanded {
+                loadAPIKeyForActiveProfile()
+                startModelDiscovery(reportFailure: false)
+            }
         }
         .onChange(of: profileStore.activeProfile) { _, _ in
             resetConnectionResult()
         }
         .onChange(of: apiKey) { _, _ in resetConnectionResult() }
+        .onChange(of: isEditorExpanded) { _, expanded in
+            if expanded {
+                // Viewing/downloading local models must not read cloud keys
+                // or block the settings window on a Keychain access prompt.
+                loadAPIKeyForActiveProfile()
+                startModelDiscovery(reportFailure: false)
+            }
+        }
     }
 
     @ViewBuilder
     private var serviceEditor: some View {
-        LabeledContent("配置名称") {
-            TextField("配置名称", text: profileBinding(\.name))
+        serviceEditorRow("配置名称") {
+            TextField(
+                "",
+                text: profileBinding(\.name),
+                prompt: Text("例如 Kimi")
+            )
+                .labelsHidden()
+                .accessibilityLabel("配置名称")
                 .textFieldStyle(.roundedBorder)
-                .frame(minWidth: 320)
+                .frame(maxWidth: .infinity)
         }
 
-        LabeledContent("提供方") {
+        serviceEditorRow("提供方") {
             Picker("", selection: providerBinding) {
-                ForEach(AIProvider.allCases) { provider in
+                ForEach(AIProvider.allCases.filter { $0 != .niLocal }) { provider in
                     Text(provider.title).tag(provider)
                 }
             }
             .labelsHidden()
-            .frame(minWidth: 320)
+            .accessibilityLabel("提供方")
+            .frame(maxWidth: .infinity, alignment: .trailing)
         }
 
-        LabeledContent("接口地址") {
-            TextField("接口地址", text: profileBinding(\.endpoint))
-                .textFieldStyle(.roundedBorder)
-                .frame(minWidth: 320)
-        }
-
-        LabeledContent("候选模型") {
+        serviceEditorRow("接口地址") {
             TextField(
-                "候选模型",
-                text: profileBinding(\.model),
-                prompt: Text(modelPrompt)
+                "",
+                text: profileBinding(\.endpoint),
+                prompt: Text("https://…")
             )
-            .textFieldStyle(.roundedBorder)
-            .frame(minWidth: 320)
+                .labelsHidden()
+                .accessibilityLabel("接口地址")
+                .textFieldStyle(.roundedBorder)
+                .frame(maxWidth: .infinity)
         }
 
-        LabeledContent("翻译模型") {
+        serviceEditorRow("候选模型") {
+            HStack(spacing: 8) {
+                ModelAutocompleteField(
+                    text: profileBinding(\.model),
+                    suggestions: modelSuggestions,
+                    prompt: modelPrompt
+                )
+                .frame(maxWidth: .infinity, minHeight: 24)
+
+                Button {
+                    startModelDiscovery(reportFailure: true)
+                } label: {
+                    if modelDiscoveryState == .loading {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else {
+                        Image(systemName: modelDiscoveryButtonSymbol)
+                    }
+                }
+                .buttonStyle(.borderless)
+                .disabled(modelDiscoveryState == .loading)
+                .help(modelDiscoveryHelp)
+                .accessibilityLabel("刷新可用模型")
+            }
+        }
+
+        serviceEditorRow("翻译模型") {
             TextField(
-                "翻译模型",
+                "",
                 text: profileBinding(\.translationModel),
                 prompt: Text("可选；留空沿用候选模型")
             )
+            .labelsHidden()
+            .accessibilityLabel("翻译模型")
             .textFieldStyle(.roundedBorder)
-            .frame(minWidth: 320)
+            .frame(maxWidth: .infinity)
         }
 
-        LabeledContent(selectedProvider.requiresAPIKey ? "API Key" : "API Key（可选）") {
+        serviceEditorRow(
+            selectedProvider.requiresAPIKey ? "API Key" : "API Key（可选）"
+        ) {
             HStack(spacing: 8) {
-                SecureField("保存在 macOS 钥匙串", text: $apiKey)
+                SecureField(
+                    "",
+                    text: $apiKey,
+                    prompt: Text("输入 API Key")
+                )
+                    .labelsHidden()
+                    .accessibilityLabel("API Key")
                     .textFieldStyle(.roundedBorder)
-                    .frame(minWidth: 230)
+                    .frame(maxWidth: .infinity)
+                    .onSubmit(saveAPIKey)
                 Button("保存") {
                     saveAPIKey()
                 }
+                .help("将当前服务的 API Key 保存到系统钥匙串")
             }
         }
 
-        HStack(spacing: 10) {
-            Button {
-                startConnectionTest()
-            } label: {
-                if connectionState == .testing {
-                    HStack(spacing: 7) {
-                        ProgressView()
-                            .controlSize(.small)
-                        Text("正在测试…")
+        serviceEditorRow("") {
+            HStack(spacing: 12) {
+                Button {
+                    startConnectionTest()
+                } label: {
+                    if connectionState == .testing {
+                        HStack(spacing: 7) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text("正在测试…")
+                        }
+                    } else {
+                        Label("测试连接", systemImage: "network")
                     }
-                } else {
-                    Label("测试连接", systemImage: "network")
                 }
-            }
-            .buttonStyle(.borderedProminent)
-            .disabled(connectionState == .testing)
+                .buttonStyle(.borderedProminent)
+                .disabled(connectionState == .testing)
 
+                connectionResult
+                Spacer(minLength: 0)
+            }
+        }
+
+        serviceEditorRow("") {
             Text("远程服务使用 HTTPS；Ollama 可使用本机 HTTP。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+
+        if !keychainMessage.isEmpty {
+            serviceEditorRow("") {
+                Text(keychainMessage)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
     }
 
-    private var currentServiceSummary: String {
-        let profile = profileStore.activeProfile
-        let model = profile.model.trimmingCharacters(
-            in: .whitespacesAndNewlines
-        )
-        return model.isEmpty
-            ? "\(profile.name) · \(profile.provider.title)"
-            : "\(profile.name) · \(model)"
+    @ViewBuilder
+    private func serviceEditorRow<Content: View>(
+        _ title: String,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        HStack(alignment: .center, spacing: 14) {
+            if title.isEmpty {
+                Color.clear
+                    .frame(width: Self.editorLabelWidth, height: 1)
+                    .accessibilityHidden(true)
+            } else {
+                Text(title)
+                    .frame(width: Self.editorLabelWidth, alignment: .leading)
+            }
+            content()
+                .frame(maxWidth: .infinity, alignment: .trailing)
+        }
+        .frame(maxWidth: .infinity)
     }
 
     private var modelPrompt: String {
         switch selectedProvider {
         case .openAICompatible:
             "填写 OpenAI 模型 ID"
+        case .anthropic:
+            "例如 claude-haiku-4-5-20251001"
+        case .googleGemini:
+            "例如 gemini-3.7-flash"
         case .deepSeek:
             "例如 deepseek-v4-flash"
+        case .volcengineArk:
+            "填写模型 ID 或推理接入点 ID"
+        case .moonshot:
+            "例如 kimi-k3"
+        case .zhipu:
+            "例如 glm-5-turbo"
+        case .alibabaBailian:
+            "例如 qwen3.7-flash"
+        case .minimax:
+            "例如 MiniMax-M2.7-highspeed"
+        case .siliconFlow:
+            "例如 deepseek-ai/DeepSeek-V4-Flash"
         case .groq:
             "填写 Groq 模型 ID"
         case .openRouter:
             "例如 provider/model"
-        case .ollama:
+        case .ollama, .niLocal:
             "填写本机已安装的模型"
         case .custom:
             "填写服务支持的模型 ID"
+        }
+    }
+
+    private var modelSuggestions: [String] {
+        var seen = Set<String>()
+        return (selectedProvider.bundledModelSuggestions + discoveredModels)
+            .filter { seen.insert($0).inserted }
+    }
+
+    private var modelDiscoveryButtonSymbol: String {
+        if case .failure = modelDiscoveryState {
+            return "exclamationmark.triangle"
+        }
+        return "arrow.clockwise"
+    }
+
+    private var modelDiscoveryHelp: String {
+        switch modelDiscoveryState {
+        case .idle:
+            "自动读取当前服务可用的模型，也可以直接输入自定义模型 ID"
+        case .loading:
+            "正在读取模型列表"
+        case let .loaded(count):
+            "已读取 \(count) 个可用模型；点击重新加载"
+        case let .failure(message):
+            "模型列表读取失败：\(message)；仍可手动输入"
+        }
+    }
+
+    @ViewBuilder
+    private func addProviderButton(_ provider: AIProvider) -> some View {
+        Button(provider.title) {
+            addProfile(provider)
         }
     }
 
@@ -228,7 +372,13 @@ struct AIServiceSettingsSection: View {
     private var providerBinding: Binding<AIProvider> {
         Binding(
             get: { profileStore.activeProfile.provider },
-            set: { profileStore.applyProvider($0) }
+            set: {
+                profileStore.applyProvider($0)
+                resetModelDiscovery()
+                if isEditorExpanded {
+                    startModelDiscovery(reportFailure: false)
+                }
+            }
         )
     }
 
@@ -280,8 +430,11 @@ struct AIServiceSettingsSection: View {
                 profileID: profileStore.activeProfileID
             )
             keychainMessage = apiKey.isEmpty
-                ? "已移除当前服务的 Key"
-                : "Key 已安全保存"
+                ? "已移除 Key"
+                : ""
+            if isEditorExpanded, !apiKey.isEmpty {
+                startModelDiscovery(reportFailure: false)
+            }
         } catch {
             keychainMessage = error.localizedDescription
         }
@@ -367,5 +520,83 @@ struct AIServiceSettingsSection: View {
         connectionTask?.cancel()
         connectionTask = nil
         connectionState = .idle
+    }
+
+    private func resetModelDiscovery() {
+        modelDiscoveryTask?.cancel()
+        modelDiscoveryTask = nil
+        modelDiscoveryRequestID = UUID()
+        discoveredModels = []
+        modelDiscoveryState = .idle
+    }
+
+    private func startModelDiscovery(reportFailure: Bool) {
+        modelDiscoveryTask?.cancel()
+        modelDiscoveryTask = nil
+        let requestID = UUID()
+        modelDiscoveryRequestID = requestID
+        let profile = profileStore.activeProfile
+        let profileID = profile.id
+        let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !profile.endpoint.trimmingCharacters(
+            in: .whitespacesAndNewlines
+        ).isEmpty else {
+            if reportFailure {
+                modelDiscoveryState = .failure("请先填写接口地址")
+            }
+            return
+        }
+        guard !profile.provider.requiresAPIKey || !trimmedKey.isEmpty else {
+            if reportFailure {
+                modelDiscoveryState = .failure("请先保存 API Key")
+            }
+            return
+        }
+
+        modelDiscoveryState = .loading
+        let configuration = AIServiceConfiguration(
+            endpoint: profile.endpoint,
+            model: profile.model,
+            apiKey: trimmedKey,
+            requiresAPIKey: profile.provider.requiresAPIKey,
+            provider: profile.provider
+        )
+        modelDiscoveryTask = Task { @MainActor in
+            do {
+                let values = try await OpenAICompatibleClient(
+                    configuration: configuration
+                ).listModels()
+                guard
+                    !Task.isCancelled,
+                    modelDiscoveryRequestID == requestID,
+                    profileStore.activeProfileID == profileID
+                else {
+                    return
+                }
+                discoveredModels = values
+                modelDiscoveryState = .loaded(values.count)
+            } catch is CancellationError {
+                if
+                    modelDiscoveryRequestID == requestID,
+                    profileStore.activeProfileID == profileID
+                {
+                    modelDiscoveryState = .idle
+                }
+            } catch {
+                guard
+                    !Task.isCancelled,
+                    modelDiscoveryRequestID == requestID,
+                    profileStore.activeProfileID == profileID
+                else {
+                    return
+                }
+                modelDiscoveryState = reportFailure
+                    ? .failure(String(error.localizedDescription.prefix(160)))
+                    : .idle
+            }
+            if modelDiscoveryRequestID == requestID {
+                modelDiscoveryTask = nil
+            }
+        }
     }
 }

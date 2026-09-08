@@ -142,6 +142,41 @@ import Testing
     )
 }
 
+@Test func deterministicKeyboardSelectionRequiresExactStableInput() {
+    #expect(
+        InlineTranslationDeterministicSelectionPolicy.isEligible(
+            source: "测试🙂e\u{301}",
+            sourceWasVerifiedBeforeSelection: true,
+            postedBackwardStepCount: 4,
+            targetRemainedFrontmost: true
+        )
+    )
+    #expect(
+        !InlineTranslationDeterministicSelectionPolicy.isEligible(
+            source: "测试",
+            sourceWasVerifiedBeforeSelection: true,
+            postedBackwardStepCount: 1,
+            targetRemainedFrontmost: true
+        )
+    )
+    #expect(
+        !InlineTranslationDeterministicSelectionPolicy.isEligible(
+            source: "测试",
+            sourceWasVerifiedBeforeSelection: false,
+            postedBackwardStepCount: 2,
+            targetRemainedFrontmost: true
+        )
+    )
+    #expect(
+        !InlineTranslationDeterministicSelectionPolicy.isEligible(
+            source: "测试",
+            sourceWasVerifiedBeforeSelection: true,
+            postedBackwardStepCount: 2,
+            targetRemainedFrontmost: false
+        )
+    )
+}
+
 @Test func inlineTranslationAnimationIsReadableForShortText() {
     let plan = InlineTranslationAnimationPolicy.plan(
         sourceCharacterCount: 4,

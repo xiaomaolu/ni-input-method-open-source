@@ -3,7 +3,7 @@ import SwiftUI
 
 struct LayoutSettingsView: View {
     @AppStorage(AIIMEPreferences.Key.candidateLayout)
-    private var layout = CandidateLayout.horizontal.rawValue
+    private var layout = CandidateLayout.vertical.rawValue
     @AppStorage(AIIMEPreferences.Key.candidateAppearance)
     private var appearance = CandidateAppearance.system.rawValue
     @AppStorage(AIIMEPreferences.Key.candidatePanelOpacity)
@@ -39,7 +39,7 @@ struct LayoutSettingsView: View {
             subtitle: "选择候选窗排列、重点色、填充、描边与透明度。"
         ) {
             CandidatePreview(
-                layout: CandidateLayout(rawValue: layout) ?? .horizontal,
+                layout: CandidateLayout(rawValue: layout) ?? .vertical,
                 count: min(candidateCount, 5),
                 fontSize: fontSize,
                 showPreedit: showPreedit,
@@ -98,9 +98,9 @@ struct LayoutSettingsView: View {
                     }
                     .disabled(!borderEnabled)
 
-                    Text("关闭“显示候选窗描边”后不会绘制边框；选择新颜色会自动关闭对应的“跟随系统”。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    SettingsHelp("颜色设置说明") {
+                        Text("关闭描边后不绘制边框；选择新颜色会自动关闭对应的‘跟随系统’。")
+                    }
 
                     Button("恢复系统颜色") {
                         resetColors()

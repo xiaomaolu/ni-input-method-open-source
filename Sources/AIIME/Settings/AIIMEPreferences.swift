@@ -1,6 +1,7 @@
 import AIIMEAI
 import AIIMEDiagnostics
 import Foundation
+import AIIMELocalModels
 
 enum CandidateLayout: String, CaseIterable, Identifiable {
     case horizontal
@@ -168,6 +169,48 @@ enum PinyinFuzzyMode: String, CaseIterable, Identifiable {
     }
 }
 
+extension NiInputLanguage {
+    var title: String {
+        switch self {
+        case .simplifiedChinese: "简体中文"
+        case .japanese: "日本語"
+        case .korean: "한국어"
+        case .vietnamese: "Tiếng Việt"
+        }
+    }
+
+    var localizedTitle: String {
+        switch self {
+        case .simplifiedChinese: "简体中文"
+        case .japanese: "日语"
+        case .korean: "韩语"
+        case .vietnamese: "越南语"
+        }
+    }
+
+    var summary: String {
+        switch self {
+        case .simplifiedChinese:
+            "全拼、简拼、模糊音与本地词库。"
+        case .japanese:
+            "罗马字输入，提供常用汉字、平假名和片假名候选。"
+        case .korean:
+            "使用标准 두벌식 键位实时组合韩文。"
+        case .vietnamese:
+            "使用 Telex 输入声调和越南语字母。"
+        }
+    }
+
+    var inputExample: String {
+        switch self {
+        case .simplifiedChinese: "nihao → 你好"
+        case .japanese: "nihon → 日本 · にほん · ニホン"
+        case .korean: "dkssudgktpdy → 안녕하세요"
+        case .vietnamese: "tieengs Vieejt → tiếng Việt"
+        }
+    }
+}
+
 typealias AIProvider = AIServiceProvider
 
 enum AIContextScope: String, CaseIterable, Identifiable {
@@ -250,6 +293,8 @@ struct CandidatePreferencesSnapshot {
 }
 
 struct AIPreferencesSnapshot {
+    let serviceProfileID: UUID?
+    let localAPIKey: String?
     let allowed: Bool
     let candidateReferenceEnabled: Bool
     let candidatePosition: Int
@@ -262,6 +307,20 @@ struct AIPreferencesSnapshot {
     let translationModel: String
     let contextScope: AIContextScope
     let confirmBeforeSending: Bool
+
+    func requestAPIKey() throws -> String {
+        if provider == .niLocal { return localAPIKey ?? "" }
+        if !provider.requiresAPIKey { return "" }
+        guard let serviceProfileID else { throw AIIMEKeychain.KeychainError.credentialNotReady }
+        return try AIIMEKeychain.inputAPIKey(profileID: serviceProfileID)
+    }
+
+    func requestAPIKeyWhenReady() async throws -> String {
+        if provider == .niLocal { return localAPIKey ?? "" }
+        if !provider.requiresAPIKey { return "" }
+        guard let serviceProfileID else { throw AIIMEKeychain.KeychainError.credentialNotReady }
+        return try await AIIMEKeychain.inputAPIKeyWhenReady(profileID: serviceProfileID)
+    }
 
     var resolvedTranslationModel: String {
         let value = translationModel.trimmingCharacters(
@@ -289,6 +348,7 @@ enum AIIMEPreferences {
     )!
 
     enum Key {
+        static let inputLanguage = "input.language"
         static let candidateCount = "candidate.count"
         static let candidateFontSize = "candidate.fontSize"
         static let candidateLayout = "candidate.layout"
@@ -371,9 +431,10 @@ enum AIIMEPreferences {
             forKey: Key.translationInputTripleSpaceEnabled
         ) as? Bool
         defaults.register(defaults: [
+            Key.inputLanguage: NiInputLanguage.simplifiedChinese.rawValue,
             Key.candidateCount: 5,
             Key.candidateFontSize: 16.0,
-            Key.candidateLayout: CandidateLayout.horizontal.rawValue,
+            Key.candidateLayout: CandidateLayout.vertical.rawValue,
             Key.candidateAppearance: CandidateAppearance.system.rawValue,
             Key.candidateShowPreedit: true,
             Key.candidateShowNumbers: true,
@@ -470,6 +531,7 @@ enum AIIMEPreferences {
             forKey: Key.aiActiveServiceProfileID
         )
         mirrorLegacyAISettings(from: activeProfile, defaults: defaults)
+        AIIMEKeychain.invalidateInputCredentials()
     }
 
     private static func ensureAIServiceProfiles(
@@ -581,7 +643,7 @@ enum AIIMEPreferences {
             ),
             layout: CandidateLayout(
                 rawValue: defaults.string(forKey: Key.candidateLayout) ?? ""
-            ) ?? .horizontal,
+            ) ?? .vertical,
             appearance: CandidateAppearance(
                 rawValue: defaults.string(forKey: Key.candidateAppearance) ?? ""
             ) ?? .system,
@@ -665,6 +727,13 @@ enum AIIMEPreferences {
         )
     }
 
+    static var inputLanguage: NiInputLanguage {
+        let rawValue = UserDefaults.standard.string(
+            forKey: Key.inputLanguage
+        ) ?? ""
+        return NiInputLanguage(rawValue: rawValue) ?? .simplifiedChinese
+    }
+
     static var smartSnapshot: SmartPreferencesSnapshot {
         let defaults = UserDefaults.standard
         return SmartPreferencesSnapshot(
@@ -688,7 +757,29 @@ enum AIIMEPreferences {
 
     static var aiSnapshot: AIPreferencesSnapshot {
         let defaults = UserDefaults.standard
+        // Local selection never falls through to a paid/cloud service while
+        // loading, disabled by an error, or restarting after a crash.
+        if AIInferenceSource.selected(in: defaults) == .local {
+            let configuration = defaults.bool(forKey: LocalModelCenter.enabledKey)
+                ? LocalModelConnection.shared.configuration : nil
+            return AIPreferencesSnapshot(
+                serviceProfileID: nil,
+                localAPIKey: configuration?.apiKey,
+                allowed: configuration != nil,
+                candidateReferenceEnabled: AIInferenceSource.localCandidatesEnabled(in: defaults),
+                candidatePosition: AICandidatePlacementPolicy.fixedPosition,
+                translationEnabled: defaults.bool(forKey: Key.aiTranslationEnabled),
+                systemTranslationEnabled: defaults.bool(forKey: Key.aiSystemTranslationEnabled),
+                automaticTranslationNetworkEnabled: true,
+                provider: .niLocal, endpoint: configuration?.endpoint ?? "",
+                model: configuration?.model ?? "", translationModel: "",
+                contextScope: AIContextScope(rawValue: defaults.string(forKey: Key.aiContextScope) ?? "") ?? .composition,
+                confirmBeforeSending: false
+            )
+        }
         return AIPreferencesSnapshot(
+            serviceProfileID: activeAIServiceProfileID,
+            localAPIKey: nil,
             allowed: defaults.bool(forKey: Key.aiAllowed),
             candidateReferenceEnabled: defaults.bool(
                 forKey: Key.aiCandidateReferenceEnabled

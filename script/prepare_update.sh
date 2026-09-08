@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# No implicit bypass: an explicit, artifact-bound owner exception is required.
+if [[ "$#" -ne 0 && !( "$#" -eq 2 && "$1" == "--authorized-exception" ) ]]; then
+    echo "usage: prepare_update.sh [--authorized-exception record.json]" >&2
+    exit 1
+fi
+
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PLIST="$PROJECT_ROOT/resources/AIIME-Info.plist"
 VERSION="$(plutil -extract CFBundleShortVersionString raw "$PLIST")"
@@ -12,10 +18,13 @@ TEMPLATE="$PROJECT_ROOT/resources/AppcastTemplate.xml"
 SPARKLE_TOOLS="$PROJECT_ROOT/.build/artifacts/sparkle/Sparkle/bin"
 SIGN_UPDATE="$SPARKLE_TOOLS/sign_update"
 GENERATE_KEYS="$SPARKLE_TOOLS/generate_keys"
-RUNTIME_RECORD_DIRECTORY="$PROJECT_ROOT/dist/diagnostics"
 PACKAGE_INSPECTION="$(mktemp -d "${TMPDIR:-/tmp}/aiime-update-check.XXXXXX")"
 
 cleanup() {
+    if [[ -n "${packaged_info_plist:-}" ]]; then
+        /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister \
+            -u "$(dirname "$(dirname "$packaged_info_plist")")" >/dev/null 2>&1 || true
+    fi
     rm -rf "$PACKAGE_INSPECTION"
 }
 trap cleanup EXIT
@@ -50,34 +59,14 @@ if [[ -z "$packaged_info_plist" ]]; then
     echo "Could not find AIIME.app in the update package." >&2
     exit 1
 fi
-packaged_build_id="$(plutil -extract AIIMEBuildIdentifier raw \
-    "$packaged_info_plist")"
-runtime_record=""
-runtime_records=(
-    "$RUNTIME_RECORD_DIRECTORY"/candidate-window-runtime-*.log
-)
-# ripgrep may emit matching files in parallel rather than chronological order.
-# Walk the timestamped filenames from newest to oldest and accept the newest
-# successful record for this exact packaged build.
-for ((index=${#runtime_records[@]} - 1; index >= 0; index--)); do
-    candidate_record="${runtime_records[$index]}"
-    if [[ ! -f "$candidate_record" ]]; then
-        continue
-    fi
-    if rg -q -F "build_id=$packaged_build_id" "$candidate_record" \
-        && rg -q '^result=PASS$' "$candidate_record"; then
-        runtime_record="$candidate_record"
-        break
-    fi
-done
-if [[ -z "$runtime_record" ]]; then
-    echo "Missing a successful real InputMethodKit candidate-window check" >&2
-    echo "for packaged build: $packaged_build_id" >&2
-    echo "Install this package, select Ni输入法, type nihao, then run:" >&2
-    echo "  script/verify_candidate_window_runtime.sh --wait 30" >&2
-    exit 1
-fi
-echo "Candidate runtime gate: $runtime_record"
+# Before any signing-key access, require exact artifact identity and explicit
+# fresh-install/upgrade acceptance. TIS flags and historical PASS logs cannot
+# substitute for a human observing the menu and typing in real editors.
+swift "$PROJECT_ROOT/script/validate_release_acceptance.swift" \
+    "$packaged_info_plist" \
+    "$(dirname "$packaged_info_plist")/MacOS/AIIME" "$PACKAGE" \
+    "$PROJECT_ROOT/dist/diagnostics/release-acceptance" \
+    "$PROJECT_ROOT/dist/diagnostics" "$PLIST" "$@"
 
 expected_public_key="$(plutil -extract SUPublicEDKey raw "$PLIST")"
 actual_public_key="$($GENERATE_KEYS --account "$ACCOUNT" -p)"

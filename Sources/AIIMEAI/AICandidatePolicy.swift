@@ -201,7 +201,7 @@ public enum AICandidateRankingPolicy {
                     text: text,
                     confidence: suggestion.confidence,
                     kind: suggestion.kind,
-                    gloss: gloss?.isEmpty == false ? String(gloss!.prefix(96)) : nil
+                    gloss: CandidateTranslationContent.complete(gloss, source: text)
                 ),
                 score,
                 index

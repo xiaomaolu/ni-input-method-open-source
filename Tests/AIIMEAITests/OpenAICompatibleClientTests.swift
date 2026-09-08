@@ -15,6 +15,120 @@ import Testing
     )
 }
 
+@Test func anthropicBaseEndpointIsNormalizedToMessages() throws {
+    let configuration = AIServiceConfiguration(
+        endpoint: "https://api.anthropic.com/v1/",
+        model: "claude-haiku-4-5-20251001",
+        apiKey: "secret",
+        provider: .anthropic
+    )
+
+    #expect(
+        try configuration.validatedEndpointURL().absoluteString
+            == "https://api.anthropic.com/v1/messages"
+    )
+}
+
+@Test func modelListEndpointsFollowTheSelectedProviderProtocol() throws {
+    let compatible = AIServiceConfiguration(
+        endpoint: "https://example.com/v1/chat/completions",
+        model: "model",
+        apiKey: "secret"
+    )
+    #expect(
+        try compatible.validatedModelsEndpointURL().absoluteString
+            == "https://example.com/v1/models"
+    )
+
+    let anthropic = AIServiceConfiguration(
+        endpoint: "https://api.anthropic.com/v1/messages",
+        model: "model",
+        apiKey: "secret",
+        provider: .anthropic
+    )
+    #expect(
+        try anthropic.validatedModelsEndpointURL().absoluteString
+            == "https://api.anthropic.com/v1/models"
+    )
+
+    let ollama = AIServiceConfiguration(
+        endpoint: "http://127.0.0.1:11434/v1",
+        model: "model",
+        apiKey: "",
+        requiresAPIKey: false,
+        provider: .ollama
+    )
+    #expect(
+        try ollama.validatedModelsEndpointURL().absoluteString
+            == "http://127.0.0.1:11434/api/tags"
+    )
+}
+
+@Test func modelListRequestsUseProviderSpecificAuthentication() throws {
+    let compatible = OpenAICompatibleClient(
+        configuration: AIServiceConfiguration(
+            endpoint: "https://example.com/v1",
+            model: "",
+            apiKey: "compatible-key"
+        )
+    )
+    let compatibleRequest = try compatible.makeModelsRequest()
+    #expect(compatibleRequest.httpMethod == "GET")
+    #expect(compatibleRequest.httpBody == nil)
+    #expect(
+        compatibleRequest.value(forHTTPHeaderField: "Authorization")
+            == "Bearer compatible-key"
+    )
+
+    let anthropic = OpenAICompatibleClient(
+        configuration: AIServiceConfiguration(
+            endpoint: "https://api.anthropic.com/v1/messages",
+            model: "",
+            apiKey: "anthropic-key",
+            provider: .anthropic
+        )
+    )
+    let anthropicRequest = try anthropic.makeModelsRequest()
+    #expect(
+        anthropicRequest.value(forHTTPHeaderField: "x-api-key")
+            == "anthropic-key"
+    )
+    #expect(
+        anthropicRequest.value(forHTTPHeaderField: "anthropic-version")
+            == "2023-06-01"
+    )
+    #expect(anthropicRequest.value(forHTTPHeaderField: "Authorization") == nil)
+}
+
+@Test func modelListParserAcceptsCompatibleAndOllamaResponses() throws {
+    let compatible = Data(#"""
+    {
+        "data": [
+            {"id": "fast-model"},
+            {"id": "quality-model"},
+            {"id": "fast-model"}
+        ]
+    }
+    """#.utf8)
+    #expect(
+        try AIModelListResponseParser.modelIdentifiers(from: compatible)
+            == ["fast-model", "quality-model"]
+    )
+
+    let ollama = Data(#"""
+    {
+        "models": [
+            {"name": "qwen3:4b", "model": "qwen3:4b"},
+            {"name": "gemma3:4b", "model": "gemma3:4b"}
+        ]
+    }
+    """#.utf8)
+    #expect(
+        try AIModelListResponseParser.modelIdentifiers(from: ollama)
+            == ["qwen3:4b", "gemma3:4b"]
+    )
+}
+
 @Test func fullEndpointAndQueryArePreserved() throws {
     let configuration = AIServiceConfiguration(
         endpoint: "https://example.com/proxy/chat/completions?region=cn",
@@ -87,6 +201,43 @@ import Testing
     #expect(object["max_tokens"] == nil)
     let messages = try #require(object["messages"] as? [[String: String]])
     #expect(messages.first?["content"] == "hello")
+}
+
+@Test func anthropicRequestUsesNativeHeadersAndMessageShape() throws {
+    let client = OpenAICompatibleClient(
+        configuration: AIServiceConfiguration(
+            endpoint: "https://api.anthropic.com/v1",
+            model: "claude-haiku-4-5-20251001",
+            apiKey: "anthropic-key",
+            provider: .anthropic
+        )
+    )
+
+    let request = try client.makeRequest(
+        messages: [
+            AIChatMessage(role: "system", content: "Return JSON only."),
+            AIChatMessage(role: "user", content: "ni hao"),
+        ],
+        streaming: true,
+        purpose: .candidate
+    )
+    #expect(request.url?.path == "/v1/messages")
+    #expect(request.value(forHTTPHeaderField: "x-api-key") == "anthropic-key")
+    #expect(
+        request.value(forHTTPHeaderField: "anthropic-version") == "2023-06-01"
+    )
+    #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
+
+    let body = try #require(request.httpBody)
+    let object = try #require(
+        JSONSerialization.jsonObject(with: body) as? [String: Any]
+    )
+    #expect(object["system"] as? String == "Return JSON only.")
+    #expect(object["max_tokens"] as? Int == 128)
+    #expect(object["stream"] as? Bool == true)
+    #expect(object["response_format"] == nil)
+    let messages = try #require(object["messages"] as? [[String: String]])
+    #expect(messages == [["role": "user", "content": "ni hao"]])
 }
 
 @Test func deepSeekCandidateRequestUsesLowLatencyMode() throws {
@@ -200,6 +351,20 @@ import Testing
         #"{"choices":[{"message":{"content":[{"type":"text","text":"你"},{"type":"text","text":"好"}]}}]}"#.utf8
     )
     #expect(try OpenAICompatibleResponseParser.content(from: data) == "你好")
+}
+
+@Test func anthropicMessageAndStreamingTextAreParsed() throws {
+    let message = Data(
+        #"{"type":"message","content":[{"type":"text","text":"你好"}]}"#.utf8
+    )
+    #expect(try AnthropicMessagesResponseParser.content(from: message) == "你好")
+
+    let delta = Data(
+        #"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"你"}}"#.utf8
+    )
+    #expect(
+        try AnthropicMessagesResponseParser.contentDelta(from: delta) == "你"
+    )
 }
 
 @Test func serverErrorMessageIsExtracted() {

@@ -342,6 +342,9 @@ public final class TranslationCacheStore: @unchecked Sendable {
         let source: String
         let target: String
         var updatedAt: Date
+        // Legacy records may contain clipped UI summaries. Retain them on
+        // disk, but never return them as complete, insertable translations.
+        var contentVersion: Int?
     }
 
     private let fileURL: URL
@@ -369,7 +372,7 @@ public final class TranslationCacheStore: @unchecked Sendable {
 
         lock.lock()
         let matches = records
-            .filter { $0.source == key }
+            .filter { $0.source == key && $0.contentVersion == 2 }
             .sorted { $0.updatedAt > $1.updatedAt }
             .map(\.target)
         lock.unlock()
@@ -380,9 +383,7 @@ public final class TranslationCacheStore: @unchecked Sendable {
         let sourceText = source.trimmingCharacters(
             in: .whitespacesAndNewlines
         )
-        let targetText = translation.trimmingCharacters(
-            in: .whitespacesAndNewlines
-        )
+        guard let targetText = CandidateTranslationContent.complete(translation, source: sourceText) else { return }
         let sourceKey = TranslationTextNormalizer.key(sourceText)
         let targetKey = TranslationTextNormalizer.key(targetText)
         guard
@@ -419,11 +420,13 @@ public final class TranslationCacheStore: @unchecked Sendable {
             $0.source == source && $0.target == target
         }) {
             records[index].updatedAt = Date()
+            records[index].contentVersion = 2
         } else {
             records.append(Record(
                 source: source,
                 target: target,
-                updatedAt: Date()
+                updatedAt: Date(),
+                contentVersion: 2
             ))
         }
     }

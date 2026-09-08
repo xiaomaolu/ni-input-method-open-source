@@ -20,96 +20,113 @@ struct AboutSettingsView: View {
     }
 
     var body: some View {
-        SettingsPage(
-            title: "关于",
-            subtitle: "轻量、原生、以本地输入为核心的 macOS 拼音输入法。"
-        ) {
-            HStack(alignment: .top, spacing: 22) {
-                Image(nsImage: appIcon)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 104, height: 104)
-
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(ProductBrand.displayName)
-                        .font(.largeTitle.weight(.semibold))
-                    Text("版本 \(version)（\(build)）")
+        SettingsPage(title: "关于", contentAlignment: .leading) {
+            VStack(alignment: .leading, spacing: 24) {
+                appIdentity
+                softwareUpdates
+                HStack {
+                    Text("联系邮箱")
                         .foregroundStyle(.secondary)
-                    Text("当前输入引擎：librime 1.17")
-                        .foregroundStyle(.secondary)
-                    Text("macOS 原生 InputMethodKit + SwiftUI 设置界面")
-                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Link("ni@redmud.cc", destination: URL(string: "mailto:ni@redmud.cc")!)
+                        .accessibilityLabel("联系邮箱：ni@redmud.cc")
+                        .help("通过邮件联系我们")
                 }
-            }
-
-            Divider()
-
-            GroupBox("软件更新") {
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("在线更新")
-                                .font(.headline)
-                            Text("自动检查新版本；安装系统级输入法更新时会请求管理员授权。")
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        Spacer(minLength: 20)
-                        Button("检查更新…") {
-                            SoftwareUpdateController.shared.checkForUpdates()
-                            refreshUpdateState()
-                        }
-                        .buttonStyle(.borderedProminent)
-                    }
+                SettingsHelp("功能与技术信息") {
+                    Text("本地拼音与候选窗，支持横向 / 纵向排列。")
+                    Text("用户词频记忆、模糊拼音与候选优化，支持 Emoji / 符号。")
+                    Text("本地优先的翻译与 AI 候选。")
 
                     Divider()
 
-                    Toggle("自动检查更新", isOn: Binding(
-                        get: { automaticChecks },
-                        set: { enabled in
-                            automaticChecks = enabled
-                            SoftwareUpdateController.shared
-                                .automaticallyChecksForUpdates = enabled
-                        }
-                    ))
-
-                    HStack {
-                        Label(
-                            "上次检查：\(lastCheckDescription)",
-                            systemImage: "clock.arrow.circlepath"
-                        )
-                        .foregroundStyle(.secondary)
-                        Spacer()
-                        Button("查看发布记录…") {
-                            SoftwareUpdateController.shared.openReleasePage()
-                        }
-                        .buttonStyle(.link)
-                    }
-                    .font(.callout)
-
-                    Label(
-                        "更新包会经过 Ed25519 签名和 Apple 代码签名双重校验。",
-                        systemImage: "checkmark.shield"
-                    )
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
+                    Text("输入引擎：librime 1.17")
+                    Text("原生框架：InputMethodKit · SwiftUI")
+                    Text("更新安全：Ed25519 签名与 Apple 代码签名双重校验。")
                 }
-                .padding(8)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .onAppear(perform: refreshUpdateState)
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
+            refreshUpdateState()
+        }
+    }
 
-            Divider()
+    private var appIdentity: some View {
+        HStack(spacing: 16) {
+            Image(nsImage: appIcon)
+                .resizable()
+                .scaledToFit()
+                .frame(width: 64, height: 64)
+                .accessibilityHidden(true)
 
-            VStack(alignment: .leading, spacing: 10) {
-                Label("本地拼音与候选窗", systemImage: "text.cursor")
-                Label("用户词频记忆与 Emoji / 符号", systemImage: "brain.head.profile")
-                Label("三级模糊拼音与候选质量回归", systemImage: "checkmark.seal")
-                Label("横向 / 纵向排列", systemImage: "rectangle.split.1x2")
-                Label("本地优先的中英互译与 AI 候选", systemImage: "sparkles")
+            VStack(alignment: .leading, spacing: 6) {
+                Text(ProductBrand.displayName)
+                    .font(.title2.weight(.semibold))
+                Text("版本 \(version)（\(build)）")
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
             }
         }
-        .onAppear {
-            refreshUpdateState()
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var softwareUpdates: some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 16) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("软件更新")
+                            .font(.headline)
+                        Text("上次检查：\(lastCheckDescription)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 0)
+                    Button("检查更新…") {
+                        SoftwareUpdateController.shared.checkForUpdates()
+                        refreshUpdateState()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .fixedSize()
+                }
+
+                Divider()
+
+                HStack {
+                    Text("自动检查更新")
+                    Spacer()
+                    Toggle(
+                        "自动检查更新",
+                        isOn: Binding(
+                            get: { automaticChecks },
+                            set: { enabled in
+                                automaticChecks = enabled
+                                SoftwareUpdateController.shared
+                                    .automaticallyChecksForUpdates = enabled
+                            }
+                        )
+                    )
+                    .toggleStyle(.switch)
+                    .labelsHidden()
+                }
+
+                HStack(alignment: .firstTextBaseline, spacing: 16) {
+                    Text("安装更新时需要管理员授权。")
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    Button("发布记录…") {
+                        SoftwareUpdateController.shared.openReleasePage()
+                    }
+                    .buttonStyle(.link)
+                    .font(.callout)
+                    .fixedSize()
+                }
+                .font(.caption)
+            }
+            .padding(8)
         }
     }
 

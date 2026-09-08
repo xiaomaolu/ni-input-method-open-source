@@ -30,6 +30,70 @@ import Testing
     )
 }
 
+@Test func expandedProviderPresetsUseTheirDocumentedAPIEndpoints() {
+    let expected: [(AIServiceProvider, String, String)] = [
+        (
+            .googleGemini,
+            "https://generativelanguage.googleapis.com/v1beta/openai",
+            "gemini-3.7-flash"
+        ),
+        (
+            .volcengineArk,
+            "https://ark.cn-beijing.volces.com/api/v3",
+            ""
+        ),
+        (.moonshot, "https://api.moonshot.cn/v1", "kimi-k3"),
+        (
+            .zhipu,
+            "https://open.bigmodel.cn/api/paas/v4",
+            "glm-5-turbo"
+        ),
+        (
+            .alibabaBailian,
+            "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            "qwen3.7-flash"
+        ),
+        (
+            .minimax,
+            "https://api.minimaxi.com/v1",
+            "MiniMax-M2.7-highspeed"
+        ),
+        (
+            .siliconFlow,
+            "https://api.siliconflow.cn/v1",
+            "deepseek-ai/DeepSeek-V4-Flash"
+        ),
+    ]
+
+    for (provider, endpoint, model) in expected {
+        let profile = AIServiceProfile.preset(provider)
+        #expect(profile.endpoint == endpoint)
+        #expect(profile.model == model)
+        #expect(provider.apiStyle == .openAIChatCompletions)
+    }
+}
+
+@Test func providerModelSuggestionsKeepFastDefaultsDiscoverable() {
+    #expect(
+        AIServiceProvider.googleGemini.bundledModelSuggestions.first
+            == AIServiceProvider.googleGemini.suggestedModel
+    )
+    #expect(
+        AIServiceProvider.deepSeek.bundledModelSuggestions.contains(
+            "deepseek-chat"
+        )
+    )
+    #expect(AIServiceProvider.custom.bundledModelSuggestions.isEmpty)
+}
+
+@Test func anthropicPresetUsesNativeMessagesProtocol() {
+    let profile = AIServiceProfile.preset(.anthropic)
+
+    #expect(profile.endpoint == "https://api.anthropic.com/v1/messages")
+    #expect(profile.model == "claude-haiku-4-5-20251001")
+    #expect(profile.provider.apiStyle == .anthropicMessages)
+}
+
 @Test func serviceProfilesRoundTripWithoutLosingStableIdentifiers() throws {
     let id = UUID(uuidString: "A031EB2F-9FBD-4551-9458-91D92CF64685")!
     let profile = AIServiceProfile(

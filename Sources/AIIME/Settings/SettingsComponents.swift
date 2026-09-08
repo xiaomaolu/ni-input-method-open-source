@@ -2,18 +2,48 @@ import AppKit
 import AIIMEAI
 import SwiftUI
 
+/// Keep secondary explanations available without competing with the controls.
+struct SettingsHelp<Content: View>: View {
+    let title: String
+    @ViewBuilder var content: () -> Content
+
+    init(_ title: String = "了解更多", @ViewBuilder content: @escaping () -> Content) {
+        self.title = title
+        self.content = content
+    }
+
+    var body: some View {
+        DisclosureGroup {
+            VStack(alignment: .leading, spacing: 8, content: content)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, 6)
+        } label: {
+            Text(title).font(.callout).foregroundStyle(.secondary)
+        }
+    }
+}
+
 struct SettingsPage<Content: View>: View {
     let title: String
-    let subtitle: String
+    let subtitle: String?
+    let contentAlignment: Alignment
+    let contentPadding: CGFloat
     let content: Content
 
     init(
         title: String,
-        subtitle: String,
+        subtitle: String? = nil,
+        contentAlignment: Alignment = .center,
+        contentPadding: CGFloat = 28,
         @ViewBuilder content: () -> Content
     ) {
         self.title = title
         self.subtitle = subtitle
+        self.contentAlignment = contentAlignment
+        self.contentPadding = contentPadding
         self.content = content()
     }
 
@@ -22,9 +52,11 @@ struct SettingsPage<Content: View>: View {
             VStack(alignment: .leading, spacing: 5) {
                 Text(title)
                     .font(.title2.weight(.semibold))
-                Text(subtitle)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                if let subtitle {
+                    Text(subtitle)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 28)
@@ -35,7 +67,8 @@ struct SettingsPage<Content: View>: View {
             ScrollView {
                 content
                     .frame(maxWidth: 620, alignment: .leading)
-                    .padding(28)
+                    .padding(contentPadding)
+                    .frame(maxWidth: .infinity, alignment: contentAlignment)
             }
         }
     }

@@ -10,6 +10,7 @@
 - (void)aiimeDeactivateWithClient:(nullable id)client;
 - (void)aiimeCommitWithClient:(nullable id)client;
 - (NSUInteger)aiimeRecognizedEventsForClient:(nullable id)client;
+- (BOOL)aiimeVerifySyntheticSelectionPassThroughWithClient:(nullable id)client;
 - (BOOL)aiimeHandleEvent:(nullable NSEvent *)event client:(nullable id)client;
 - (BOOL)aiimeInputText:(nullable NSString *)text client:(nullable id)client;
 - (BOOL)aiimeInputText:(nullable NSString *)text
@@ -19,12 +20,15 @@
 - (BOOL)aiimeCommandNamed:(NSString *)selectorName
                    client:(nullable id)client;
 - (NSMenu *)aiimeMenuForClient:(nullable id)client;
+- (BOOL)aiimeSelectInputLanguageWithIdentifier:(NSString *)identifier
+                                         client:(nullable id)client;
 - (BOOL)aiimeToggleTranslationInputModeWithClient:(nullable id)client;
 - (void)aiimeShowPreferencesWithClient:(nullable id)client;
 - (void)aiimeOpenUserDataDirectoryWithClient:(nullable id)client;
 - (void)aiimeHidePalettes;
 - (NSArray<NSString *> *)aiimeDiagnosticCandidatePresentation;
 - (NSString *)aiimeDiagnosticCandidateWindowIdentity;
+- (BOOL)aiimeDiagnosticAsyncCandidateStability;
 
 @end
 
@@ -161,6 +165,25 @@ static os_log_t AIIMEControllerLog(void) {
                            : @"持续翻译输入模式　　关";
   menuItem.badge = [[[NSMenuItemBadge alloc]
       initWithString:(enabled ? @"开" : @"关")] autorelease];
+}
+
+- (void)selectInputLanguage:(id)sender {
+  NSMenuItem *menuItem = nil;
+  if ([sender isKindOfClass:[NSMenuItem class]]) {
+    menuItem = (NSMenuItem *)sender;
+  } else if ([sender isKindOfClass:[NSDictionary class]]) {
+    id candidate = [(NSDictionary *)sender objectForKey:kIMKCommandMenuItemName];
+    if ([candidate isKindOfClass:[NSMenuItem class]]) {
+      menuItem = (NSMenuItem *)candidate;
+    }
+  }
+  NSString *identifier = [menuItem.representedObject isKindOfClass:NSString.class]
+      ? (NSString *)menuItem.representedObject
+      : nil;
+  if (identifier.length > 0) {
+    [_inputSession aiimeSelectInputLanguageWithIdentifier:identifier
+                                                    client:[self client]];
+  }
 }
 
 - (void)showPreferences:(id)sender {
@@ -500,10 +523,20 @@ static NSEvent *AIIMEDiagnosticKeyEvent(NSString *characters,
 BOOL AIIMEVerifyInputSessionBridge(NSString **errorMessage) {
   [NSApplication sharedApplication];
 
+  NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+  NSString *inputLanguageKey = @"input.language";
+  id previousInputLanguageValue = [defaults objectForKey:inputLanguageKey];
+  [defaults setObject:@"zh-Hans" forKey:inputLanguageKey];
+
   Class sessionClass = NSClassFromString(@"AIIMEInputSession");
   if (sessionClass == Nil) {
     if (errorMessage != NULL) {
       *errorMessage = @"AIIMEInputSession is unavailable";
+    }
+    if (previousInputLanguageValue != nil) {
+      [defaults setObject:previousInputLanguageValue forKey:inputLanguageKey];
+    } else {
+      [defaults removeObjectForKey:inputLanguageKey];
     }
     return NO;
   }
@@ -519,6 +552,11 @@ BOOL AIIMEVerifyInputSessionBridge(NSString **errorMessage) {
     [session release];
     [secondSession release];
     [client release];
+    if (previousInputLanguageValue != nil) {
+      [defaults setObject:previousInputLanguageValue forKey:inputLanguageKey];
+    } else {
+      [defaults removeObjectForKey:inputLanguageKey];
+    }
     return NO;
   }
 
@@ -529,18 +567,28 @@ BOOL AIIMEVerifyInputSessionBridge(NSString **errorMessage) {
   BOOL candidateWindowSessionIsolation =
       candidateWindowIdentity.length > 0 &&
       secondCandidateWindowIdentity.length > 0 &&
-      ![candidateWindowIdentity isEqualToString:secondCandidateWindowIdentity];
+      ![candidateWindowIdentity isEqualToString:secondCandidateWindowIdentity] &&
+      [session aiimeDiagnosticAsyncCandidateStability];
 
   NSMenu *menu = [session aiimeMenuForClient:client];
-  BOOL menuReady = menu.numberOfItems >= 6 &&
-      [[menu itemAtIndex:0] action] ==
+  NSMenuItem *languageMenuItem = [menu itemAtIndex:0];
+  NSMenuItem *translationMenuItem = [menu itemAtIndex:1];
+  BOOL menuReady = menu.numberOfItems >= 7 &&
+      languageMenuItem.submenu.numberOfItems == 4 &&
+      [[[languageMenuItem.submenu itemAtIndex:0] representedObject]
+          isEqualToString:@"zh-Hans"] &&
+      [[languageMenuItem.submenu itemAtIndex:0] action] ==
+          NSSelectorFromString(@"selectInputLanguage:") &&
+      [[languageMenuItem.submenu itemAtIndex:0] target] == session &&
+      [languageMenuItem.submenu itemAtIndex:0].state == NSControlStateValueOn &&
+      [translationMenuItem action] ==
           NSSelectorFromString(@"toggleTranslationInputMode:") &&
-      [[menu itemAtIndex:0] target] == session &&
-      [[menu itemAtIndex:0].title hasSuffix:@"关"] &&
-      [[menu itemAtIndex:0].badge.stringValue isEqualToString:@"关"] &&
-      [[menu itemAtIndex:2] action] == @selector(showPreferences:) &&
-      [[menu itemAtIndex:3] action] == NSSelectorFromString(@"checkForUpdates:") &&
-      [[menu itemAtIndex:5] action] == @selector(openUserDataDirectory:);
+      [translationMenuItem target] == session &&
+      [translationMenuItem.title hasSuffix:@"关"] &&
+      [translationMenuItem.badge.stringValue isEqualToString:@"关"] &&
+      [[menu itemAtIndex:3] action] == @selector(showPreferences:) &&
+      [[menu itemAtIndex:4] action] == NSSelectorFromString(@"checkForUpdates:") &&
+      [[menu itemAtIndex:6] action] == @selector(openUserDataDirectory:);
 
   NSEvent *pasteEvent = AIIMEDiagnosticKeyEvent(
       @"v", NSEventModifierFlagCommand);
@@ -565,7 +613,6 @@ BOOL AIIMEVerifyInputSessionBridge(NSString **errorMessage) {
 
   BOOL committed = [client.insertedText isEqualToString:@"你好"];
 
-  NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
   NSString *quickSendKey = @"shortcut.quickSendEnabled";
   id previousQuickSendValue = [defaults objectForKey:quickSendKey];
   [defaults setBool:YES forKey:quickSendKey];
@@ -636,7 +683,8 @@ BOOL AIIMEVerifyInputSessionBridge(NSString **errorMessage) {
       symbolPaletteClient.markedText.length == 0;
   NSArray<NSString *> *firstSymbolPage =
       [session aiimeDiagnosticCandidatePresentation];
-  symbolPaletteReady = symbolPaletteReady && firstSymbolPage.count == 9 &&
+  NSInteger expectedSymbolCount = MAX(3, MIN(9, [defaults integerForKey:@"candidate.count"]));
+  symbolPaletteReady = symbolPaletteReady && firstSymbolPage.count == expectedSymbolCount &&
       [[firstSymbolPage firstObject] isEqualToString:@"#\t井号"];
   NSEvent *nextSymbolPageEvent = AIIMEDiagnosticKeyEvent(@"]", 0);
   symbolPaletteReady = nextSymbolPageEvent != nil &&
@@ -747,7 +795,8 @@ BOOL AIIMEVerifyInputSessionBridge(NSString **errorMessage) {
   }
   NSArray<NSString *> *fullPagePresentation =
       [session aiimeDiagnosticCandidatePresentation];
-  BOOL fullPageBilingualReady = fullPagePresentation.count == 9;
+  NSInteger expectedFullPageCount = MAX(3, MIN(9, [defaults integerForKey:candidateCountKey]));
+  BOOL fullPageBilingualReady = fullPagePresentation.count == expectedFullPageCount;
   for (NSString *row in fullPagePresentation) {
     NSRange separator = [row rangeOfString:@"\t"];
     fullPageBilingualReady = fullPageBilingualReady &&
@@ -863,8 +912,8 @@ BOOL AIIMEVerifyInputSessionBridge(NSString **errorMessage) {
   NSMenu *translationInputMenu =
       [session aiimeMenuForClient:translationInputClient];
   translationInputReady = translationInputReady &&
-      [translationInputMenu itemAtIndex:0].state == NSControlStateValueOff;
-  NSMenuItem *translationInputMenuItem = [translationInputMenu itemAtIndex:0];
+      [translationInputMenu itemAtIndex:1].state == NSControlStateValueOff;
+  NSMenuItem *translationInputMenuItem = [translationInputMenu itemAtIndex:1];
   BOOL menuToggleOn = [NSApp sendAction:translationInputMenuItem.action
                                      to:translationInputMenuItem.target
                                    from:translationInputMenuItem] &&
@@ -894,7 +943,12 @@ BOOL AIIMEVerifyInputSessionBridge(NSString **errorMessage) {
   }
   NSDate *inlineTranslationDeadline =
       [NSDate dateWithTimeIntervalSinceNow:1.5];
-  while (![inlineTranslationClient.documentText isEqualToString:@"test"] &&
+  // The final animation frame already contains the translated text, but
+  // committing it happens on a subsequent main-actor turn. Wait for the
+  // actual commit so the next shortcut cannot cancel a still-running task.
+  while ((![inlineTranslationClient.documentText isEqualToString:@"test"] ||
+          inlineTranslationClient.insertTextCallCount == 0 ||
+          inlineTranslationClient.markedText.length > 0) &&
          inlineTranslationDeadline.timeIntervalSinceNow > 0) {
     [[NSRunLoop currentRunLoop]
         runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
@@ -919,8 +973,10 @@ BOOL AIIMEVerifyInputSessionBridge(NSString **errorMessage) {
                          client:directInlineTranslationClient];
   NSDate *directInlineTranslationDeadline =
       [NSDate dateWithTimeIntervalSinceNow:1.5];
-  while (![directInlineTranslationClient.documentText
-               isEqualToString:@"test"] &&
+  while ((![directInlineTranslationClient.documentText
+               isEqualToString:@"test"] ||
+          directInlineTranslationClient.insertTextCallCount == 0 ||
+          directInlineTranslationClient.markedText.length > 0) &&
          directInlineTranslationDeadline.timeIntervalSinceNow > 0) {
     [[NSRunLoop currentRunLoop]
         runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
@@ -930,11 +986,75 @@ BOOL AIIMEVerifyInputSessionBridge(NSString **errorMessage) {
       directInlineTranslationClient.insertTextCallCount == 1 &&
       directInlineTranslationClient.commandCallCount == 2 &&
       directInlineTranslationClient.markedText.length == 0;
+  BOOL syntheticSelectionPassThrough =
+      [session aiimeVerifySyntheticSelectionPassThroughWithClient:
+          directInlineTranslationClient];
+
+  AIIMEDiagnosticTextClient *japaneseClient =
+      [[AIIMEDiagnosticTextClient alloc] init];
+  BOOL japaneseReady =
+      [session aiimeSelectInputLanguageWithIdentifier:@"ja"
+                                                client:japaneseClient] &&
+      [session aiimeInputText:@"nihon"
+                          key:0
+                    modifiers:0
+                       client:japaneseClient];
+  NSArray<NSString *> *japanesePresentation =
+      [session aiimeDiagnosticCandidatePresentation];
+  japaneseReady = japaneseReady &&
+      [japanesePresentation containsObject:@"日本\t漢字・かな"] &&
+      [japanesePresentation containsObject:@"にほん\tひらがな"] &&
+      [japaneseClient.markedText isEqualToString:@"日本"];
+  NSEvent *japaneseSelectionEvent = AIIMEDiagnosticKeyEvent(@"1", 0);
+  japaneseReady = japaneseSelectionEvent != nil &&
+      [session aiimeHandleEvent:japaneseSelectionEvent client:japaneseClient] &&
+      japaneseReady &&
+      [japaneseClient.insertedText isEqualToString:@"日本"];
+
+  AIIMEDiagnosticTextClient *koreanClient =
+      [[AIIMEDiagnosticTextClient alloc] init];
+  BOOL koreanReady =
+      [session aiimeSelectInputLanguageWithIdentifier:@"ko"
+                                                client:koreanClient] &&
+      [session aiimeInputText:@"dkssudgktpdy"
+                          key:0
+                    modifiers:0
+                       client:koreanClient];
+  koreanReady = koreanReady &&
+      [[[session aiimeDiagnosticCandidatePresentation] firstObject]
+          isEqualToString:@"안녕하세요\t두벌식"] &&
+      [koreanClient.markedText isEqualToString:@"안녕하세요"];
+  NSEvent *koreanSelectionEvent = AIIMEDiagnosticKeyEvent(@"1", 0);
+  koreanReady = koreanSelectionEvent != nil &&
+      [session aiimeHandleEvent:koreanSelectionEvent client:koreanClient] &&
+      koreanReady &&
+      [koreanClient.insertedText isEqualToString:@"안녕하세요"];
+
+  AIIMEDiagnosticTextClient *vietnameseClient =
+      [[AIIMEDiagnosticTextClient alloc] init];
+  BOOL vietnameseReady =
+      [session aiimeSelectInputLanguageWithIdentifier:@"vi"
+                                                client:vietnameseClient] &&
+      [session aiimeInputText:@"tieengs"
+                          key:0
+                    modifiers:0
+                       client:vietnameseClient];
+  vietnameseReady = vietnameseReady &&
+      [[[session aiimeDiagnosticCandidatePresentation] firstObject]
+          isEqualToString:@"tiếng\tTelex"] &&
+      [vietnameseClient.markedText isEqualToString:@"tiếng"];
+  NSEvent *vietnameseSelectionEvent = AIIMEDiagnosticKeyEvent(@"1", 0);
+  vietnameseReady = vietnameseSelectionEvent != nil &&
+      [session aiimeHandleEvent:vietnameseSelectionEvent
+                         client:vietnameseClient] &&
+      vietnameseReady &&
+      [vietnameseClient.insertedText isEqualToString:@"tiếng"];
+  BOOL multilingualReady = japaneseReady && koreanReady && vietnameseReady;
 
   NSArray *preferenceKeys = @[
     translationKey, aiAllowedKey, systemTranslationKey, candidateCountKey,
     tripleSpaceKey, inlineTranslationShortcutKey, translationInteractionModeKey,
-    symbolPaletteKey
+    symbolPaletteKey, inputLanguageKey
   ];
   NSArray *previousPreferenceValues = @[
     previousTranslationValue ?: [NSNull null],
@@ -944,7 +1064,8 @@ BOOL AIIMEVerifyInputSessionBridge(NSString **errorMessage) {
     previousTripleSpaceValue ?: [NSNull null],
     previousInlineTranslationShortcutValue ?: [NSNull null],
     previousTranslationInteractionModeValue ?: [NSNull null],
-    previousSymbolPaletteValue ?: [NSNull null]
+    previousSymbolPaletteValue ?: [NSNull null],
+    previousInputLanguageValue ?: [NSNull null]
   ];
   for (NSUInteger index = 0; index < preferenceKeys.count; index++) {
     id value = [previousPreferenceValues objectAtIndex:index];
@@ -964,10 +1085,11 @@ BOOL AIIMEVerifyInputSessionBridge(NSString **errorMessage) {
        !fullPageBilingualReady || !bracketPagingReady ||
        !loginTranslationReady || !englishReady || !translationInputReady ||
        !inlineTranslationReady || !directInlineTranslationReady ||
-       !symbolPaletteReady) &&
+       !syntheticSelectionPassThrough || !symbolPaletteReady ||
+       !multilingualReady) &&
       errorMessage != NULL) {
     *errorMessage = [NSString stringWithFormat:
-        @"Expected 你好, got %@ (handled=%@, menu=%@, candidateWindowSessionIsolation=%@, clipboard=%@, quickSend=%@, lifecycle=%@, translation=%@, automaticBilingual=%@, fullPageBilingual=%@, bracketPaging=%@, loginTranslation=%@, english=%@, translationInput=%@, inlineTranslation=%@, directInlineTranslation=%@, symbolPalette=%@)",
+        @"Expected 你好, got %@ (handled=%@, menu=%@, candidateWindowSessionIsolation=%@, clipboard=%@, quickSend=%@, lifecycle=%@, translation=%@, automaticBilingual=%@, fullPageBilingual=%@, bracketPaging=%@, loginTranslation=%@, english=%@, translationInput=%@, inlineTranslation=%@, directInlineTranslation=%@, syntheticSelectionPassThrough=%@, symbolPalette=%@, multilingual=%@)",
         client.insertedText,
         handled ? @"true" : @"false",
         menuReady ? @"true" : @"false",
@@ -984,10 +1106,15 @@ BOOL AIIMEVerifyInputSessionBridge(NSString **errorMessage) {
         translationInputReady ? @"true" : @"false",
         inlineTranslationReady ? @"true" : @"false",
         directInlineTranslationReady ? @"true" : @"false",
-        symbolPaletteReady ? @"true" : @"false"];
+        syntheticSelectionPassThrough ? @"true" : @"false",
+        symbolPaletteReady ? @"true" : @"false",
+        multilingualReady ? @"true" : @"false"];
   }
 
   [session aiimeDeactivateWithClient:client];
+  [vietnameseClient release];
+  [koreanClient release];
+  [japaneseClient release];
   [literalSymbolClient release];
   [symbolPaletteClient release];
   [directInlineTranslationClient release];
@@ -1010,5 +1137,6 @@ BOOL AIIMEVerifyInputSessionBridge(NSString **errorMessage) {
       lifecycleReady &&
       fullPageBilingualReady && bracketPagingReady && loginTranslationReady &&
       englishReady && translationInputReady && inlineTranslationReady &&
-      directInlineTranslationReady && symbolPaletteReady;
+      directInlineTranslationReady && syntheticSelectionPassThrough &&
+      symbolPaletteReady && multilingualReady;
 }

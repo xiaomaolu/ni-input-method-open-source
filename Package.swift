@@ -18,6 +18,10 @@ let package = Package(
     ],
     targets: [
         .target(name: "AIIMEAI"),
+        .target(name: "AIIMELocalModels", dependencies: ["AIIMEAI"]),
+        .executableTarget(name: "NiLocalModelHost"),
+        .executableTarget(name: "NiInputSourceDiagnostics", dependencies: ["AIIMEDiagnostics"]),
+        .executableTarget(name: "NiLocalModelSmokeTest", dependencies: ["AIIMELocalModels", "AIIMEAI"]),
         .target(name: "AIIMEDiagnostics"),
         .target(
             name: "AIIMECore",
@@ -51,6 +55,7 @@ let package = Package(
             name: "AIIME",
             dependencies: [
                 "AIIMEAI",
+                "AIIMELocalModels",
                 "AIIMEDiagnostics",
                 "AIIMEBridge",
                 "AIIMEInputControllerShim",
@@ -93,6 +98,10 @@ let package = Package(
         .testTarget(
             name: "AIIMEDiagnosticsTests",
             dependencies: ["AIIMEDiagnostics"]
+        ),
+        .testTarget(
+            name: "AIIMELocalModelsTests",
+            dependencies: ["AIIMELocalModels", "AIIMEAI"]
         ),
         .testTarget(
             name: "AIIMEAITests",

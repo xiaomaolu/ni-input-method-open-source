@@ -6,8 +6,145 @@ import OSLog
 enum InlineTranslationAccessibilitySelectionResult: Equatable {
     case selected
     case selectedNeedsClientVerification
+    case keyboardSelectionRequired(InlineTranslationKeyboardSelectionRequest)
     case permissionRequired
     case unsupported
+}
+
+struct InlineTranslationKeyboardSelectionRequest: Equatable, Sendable {
+    let targetPID: pid_t
+    let stepCount: Int
+}
+
+/// InputMethodKit routes synthetic editing keys back through the active input
+/// method before the host editor receives them. Keep a short process-wide
+/// ticket so every controller session can recognize those exact Shift+Left
+/// events and pass them through without cancelling the translation which
+/// created them.
+final class InlineTranslationSyntheticKeyCoordinator: @unchecked Sendable {
+    struct Token: Equatable, Hashable, Sendable {
+        fileprivate let identifier = UUID()
+    }
+
+    static let shared = InlineTranslationSyntheticKeyCoordinator()
+
+    private struct PendingSelection {
+        let token: Token
+        let expectedCount: Int
+        var consumedCount: Int
+        var latestClient: AnyObject?
+    }
+
+    private let lock = NSLock()
+    private var pending: PendingSelection?
+
+    private init() {}
+
+    func begin(expectedCount: Int) -> Token {
+        let token = Token()
+        lock.lock()
+        pending = PendingSelection(
+            token: token,
+            expectedCount: expectedCount,
+            consumedCount: 0,
+            latestClient: nil
+        )
+        lock.unlock()
+        return token
+    }
+
+    func consumeIfExpected(
+        keyCode: UInt16,
+        modifiers: NSEvent.ModifierFlags,
+        client: AnyObject?
+    ) -> Bool {
+        let disallowedModifiers: NSEvent.ModifierFlags = [
+            .command,
+            .control,
+            .option,
+        ]
+        guard
+            keyCode == 123,
+            modifiers.contains(.shift),
+            modifiers.intersection(disallowedModifiers).isEmpty
+        else {
+            return false
+        }
+
+        lock.lock()
+        defer { lock.unlock() }
+        guard var current = pending,
+            current.consumedCount < current.expectedCount
+        else {
+            return false
+        }
+        current.consumedCount += 1
+        if let client {
+            current.latestClient = client
+        }
+        pending = current
+        return true
+    }
+
+    func consumeSelectionCommandIfExpected(
+        _ selectorName: String,
+        client: AnyObject?
+    ) -> Bool {
+        guard
+            selectorName == "moveBackwardAndModifySelection:"
+                || selectorName == "moveLeftAndModifySelection:"
+        else {
+            return false
+        }
+        lock.lock()
+        defer { lock.unlock() }
+        guard var current = pending,
+            current.consumedCount < current.expectedCount
+        else {
+            return false
+        }
+        current.consumedCount += 1
+        if let client {
+            current.latestClient = client
+        }
+        pending = current
+        return true
+    }
+
+    func isActive(_ token: Token) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return pending?.token == token
+    }
+
+    func consumedCount(for token: Token) -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        guard pending?.token == token else { return 0 }
+        return pending?.consumedCount ?? 0
+    }
+
+    func allEventsConsumed(for token: Token) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let pending, pending.token == token else { return false }
+        return pending.consumedCount == pending.expectedCount
+    }
+
+    func latestClient(for token: Token) -> AnyObject? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard pending?.token == token else { return nil }
+        return pending?.latestClient
+    }
+
+    func end(_ token: Token) {
+        lock.lock()
+        if pending?.token == token {
+            pending = nil
+        }
+        lock.unlock()
+    }
 }
 
 /// A deliberately narrow Accessibility bridge for editors that expose text
@@ -125,9 +262,10 @@ enum InlineTranslationAccessibilityBridge {
 
     /// Last-resort selection for custom editors which implement ordinary
     /// keyboard editing but do not expose a writable Accessibility text range.
-    /// Shift+Left is sent only to the process which owns the focused element.
-    /// The caller still has to verify the exact selected source through IMK.
-    static func selectSourceUsingKeyboard(
+    /// Prepare the last-resort keyboard selection without posting any event
+    /// from inside the current InputMethodKit callback. The caller schedules
+    /// the request asynchronously so the host editor can process every event.
+    static func prepareSourceSelectionUsingKeyboard(
         _ source: String
     ) -> InlineTranslationAccessibilitySelectionResult {
         guard isTrusted else {
@@ -138,23 +276,54 @@ enum InlineTranslationAccessibilityBridge {
             .backwardStepCount(source: source)
         guard stepCount > 0 else { return .unsupported }
 
-        guard let target = focusedTarget() else {
+        guard let target = keyboardTarget() else {
             logger.error("Keyboard fallback could not resolve the focused app")
             return .unsupported
         }
-        let focusedElement = target.element
         let targetPID = target.pid
         guard
             targetPID > 0,
-            targetPID != pid_t(ProcessInfo.processInfo.processIdentifier),
-            let eventSource = CGEventSource(stateID: .combinedSessionState)
+            targetPID != pid_t(ProcessInfo.processInfo.processIdentifier)
         else {
             logger.error("Keyboard fallback could not resolve target process")
             return .unsupported
         }
 
+        return .keyboardSelectionRequired(
+            InlineTranslationKeyboardSelectionRequest(
+                targetPID: targetPID,
+                stepCount: stepCount
+            )
+        )
+    }
+
+    static func postSourceSelectionUsingKeyboard(
+        _ request: InlineTranslationKeyboardSelectionRequest
+    ) async -> Bool {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInteractive).async {
+                continuation.resume(
+                    returning: postSourceSelectionUsingKeyboardSynchronously(
+                        request
+                    )
+                )
+            }
+        }
+    }
+
+    private static func postSourceSelectionUsingKeyboardSynchronously(
+        _ request: InlineTranslationKeyboardSelectionRequest
+    ) -> Bool {
+        guard
+            request.targetPID > 0,
+            request.stepCount > 0,
+            let eventSource = CGEventSource(stateID: .combinedSessionState)
+        else {
+            return false
+        }
+
         let leftArrowKeyCode: CGKeyCode = 123
-        for _ in 0..<stepCount {
+        for _ in 0..<request.stepCount {
             guard
                 let keyDown = CGEvent(
                     keyboardEventSource: eventSource,
@@ -167,37 +336,31 @@ enum InlineTranslationAccessibilityBridge {
                     keyDown: false
                 )
             else {
-                restoreCaretAfterKeyboardSelection(targetPID: targetPID)
                 logger.error("Keyboard fallback could not create key events")
-                return .unsupported
+                return false
             }
             keyDown.flags = .maskShift
             keyUp.flags = .maskShift
-            keyDown.postToPid(targetPID)
-            keyUp.postToPid(targetPID)
+            keyDown.postToPid(request.targetPID)
+            keyUp.postToPid(request.targetPID)
         }
-
-        // The focused editor runs in another process, so let its event queue
-        // consume the short burst before IMK asks it for the selected range.
-        Thread.sleep(forTimeInterval: 0.045)
         logger.debug(
-            "Keyboard fallback posted selection steps=\(stepCount, privacy: .public) pid=\(targetPID, privacy: .public)"
+            "Keyboard fallback posted selection steps=\(request.stepCount, privacy: .public) pid=\(request.targetPID, privacy: .public)"
         )
+        return true
+    }
 
-        if let focusedElement,
-            let selectedText = copyAttribute(
-                kAXSelectedTextAttribute as CFString,
-                from: focusedElement
-            ) as? String
-        {
-            if selectedText == source {
-                return .selected
-            }
-            restoreCaretAfterKeyboardSelection(targetPID: targetPID)
-            logger.error("Keyboard fallback selected unexpected AX text")
-            return .unsupported
-        }
-        return .selectedNeedsClientVerification
+    static func keyboardSelectionTargetIsStillFrontmost(
+        _ request: InlineTranslationKeyboardSelectionRequest
+    ) -> Bool {
+        NSWorkspace.shared.frontmostApplication?.processIdentifier
+            == request.targetPID
+    }
+
+    static func restoreCaretAfterKeyboardSelection(
+        _ request: InlineTranslationKeyboardSelectionRequest
+    ) {
+        restoreCaretAfterKeyboardSelection(targetPID: request.targetPID)
     }
 
     static func restoreCaretAfterSelection() {
@@ -280,6 +443,26 @@ enum InlineTranslationAccessibilityBridge {
             "Resolved focused app through NSWorkspace pid=\(pid, privacy: .public) child=\(focusedElement != nil, privacy: .public)"
         )
         return FocusedTarget(element: focusedElement, pid: pid)
+    }
+
+    /// Keyboard delivery needs only the frontmost application's PID. Avoid
+    /// asking an unresponsive Chromium/Electron accessibility tree for its
+    /// focused child a second time: that query can block long enough for a
+    /// later shortcut invocation to cancel the translation which already
+    /// selected the source.
+    private static func keyboardTarget() -> FocusedTarget? {
+        let ownPID = pid_t(ProcessInfo.processInfo.processIdentifier)
+        guard
+            let frontmostApplication = NSWorkspace.shared.frontmostApplication,
+            frontmostApplication.processIdentifier > 0,
+            frontmostApplication.processIdentifier != ownPID
+        else {
+            return nil
+        }
+        return FocusedTarget(
+            element: nil,
+            pid: frontmostApplication.processIdentifier
+        )
     }
 
     private static func target(for element: AXUIElement) -> FocusedTarget? {

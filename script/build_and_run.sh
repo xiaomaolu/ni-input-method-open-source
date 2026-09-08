@@ -75,6 +75,7 @@ prepare_input_source_for_rebuild() {
 
 build_input_method() {
     "$PROJECT_ROOT/script/bootstrap_librime.sh"
+    bash "$PROJECT_ROOT/script/bootstrap_local_runtime.sh"
     swift test --package-path "$PROJECT_ROOT" --scratch-path "$BUILD_PATH"
     swift build \
         --package-path "$PROJECT_ROOT" \
@@ -153,6 +154,18 @@ stage_bundle() {
 
     cleanup_staged_bundle
     mkdir -p "$APP_MACOS" "$APP_RESOURCES" "$APP_FRAMEWORKS"
+    local local_runtime="$APP_CONTENTS/Helpers/LocalAI"
+    mkdir -p "$local_runtime"
+    local runtime_source="$PROJECT_ROOT/.build/ni-local-runtime/b10816"
+    cp "$runtime_source/llama-server" "$local_runtime/llama-server"
+    cp "$runtime_source/LICENSE" "$APP_RESOURCES/LocalRuntime-LICENSE.txt"
+    cp "$PROJECT_ROOT/resources/LocalModels-LICENSE.txt" "$APP_RESOURCES/LocalModels-LICENSE.txt"
+    # Keep aliases to versioned dylibs intact for dyld. Upstream's dylibs use
+    # relative rpaths, so the complete dependency set stays inside Helpers.
+    cp -P "$runtime_source/"*.dylib "$local_runtime/"
+    xcrun clang -arch arm64 -arch x86_64 -mmacosx-version-min=14.0 -Os \
+        "$PROJECT_ROOT/Sources/NiLocalModelHost/main.c" \
+        -o "$APP_CONTENTS/Helpers/NiLocalModelHost"
     cp "$build_binary" "$APP_BINARY"
     if [[ "$UNIVERSAL_BUILD" == "1" ]]; then
         lipo "$APP_BINARY" -verify_arch arm64 x86_64
@@ -202,6 +215,11 @@ stage_bundle() {
     if [[ "$signing_identity" == "Developer ID Application:"* ]]; then
         nested_signing_options+=(--options runtime --timestamp)
     fi
+    while IFS= read -r library; do
+        codesign "${nested_signing_options[@]}" "$library"
+    done < <(find "$local_runtime" -type f -name '*.dylib')
+    codesign "${nested_signing_options[@]}" "$local_runtime/llama-server"
+    codesign "${nested_signing_options[@]}" "$APP_CONTENTS/Helpers/NiLocalModelHost"
     codesign "${nested_signing_options[@]}" \
         "$APP_FRAMEWORKS/librime.1.dylib"
     local sparkle_version="$APP_FRAMEWORKS/Sparkle.framework/Versions/B"
@@ -291,11 +309,9 @@ stage_bundle() {
         | awk '/hasAlpha:/ { print $2 }')" == "yes" ]]
     [[ "$(sips -g hasAlpha "$APP_RESOURCES/$menu_icon" 2>/dev/null \
         | awk '/hasAlpha:/ { print $2 }')" == "yes" ]]
-    "$APP_BINARY" --diagnose-bundle
-    "$APP_BINARY" --diagnose-session
-    "$APP_BINARY" --diagnose-candidate-window
-    "$APP_BINARY" --diagnose-settings
-    "$APP_BINARY" --diagnose-updater
+    bash "$PROJECT_ROOT/script/run_isolated_app_diagnostics.sh" "$APP_BUNDLE" \
+        --diagnose-bundle --diagnose-session --diagnose-candidate-window \
+        --diagnose-settings --diagnose-updater
     local linked_libraries
     linked_libraries="$(otool -L "$APP_BINARY")"
     [[ "$linked_libraries" == *'@rpath/Sparkle.framework/Versions/B/Sparkle'* ]]
@@ -352,6 +368,16 @@ verify_input_method() {
     echo "$DISPLAY_NAME is installed and running from: $INSTALLED_BUNDLE"
 }
 
+# Fail before staging or running preference-mutating diagnostics when a system
+# copy exists. This per-user developer workflow is not a PKG installation test.
+if [[ "$MODE" != "--stage-only" && "$MODE" != "stage-only" ]]; then
+    ensure_single_install_target
+    echo "verification_scope=development_user_installation"
+    echo "package_install_validation=not_performed"
+    echo "menu_switch_validation=not_performed"
+    echo "physical_keyboard_validation=not_performed"
+fi
+
 build_input_method
 stage_bundle
 
@@ -361,7 +387,6 @@ if [[ "$MODE" == "--stage-only" || "$MODE" == "stage-only" ]]; then
 fi
 
 trap cleanup_staged_bundle EXIT
-ensure_single_install_target
 prepare_input_source_for_rebuild
 stop_running_input_method
 install_bundle

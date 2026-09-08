@@ -3,6 +3,7 @@ import ApplicationServices
 import Carbon.HIToolbox
 import Combine
 import Foundation
+import AIIMEDiagnostics
 
 enum DiagnosticsCheckKind: String, CaseIterable, Sendable {
     case installation
@@ -93,8 +94,7 @@ final class DiagnosticsSettingsModel: ObservableObject {
     var summaryTitle: String {
         if isChecking { return "正在检查 Ni输入法…" }
         if problemCount > 0 { return "发现 \(problemCount) 项需要处理" }
-        if attentionCount > 0 { return "核心输入功能正常" }
-        return "Ni输入法运行正常"
+        return "基础检查完成，实际输入待验证"
     }
 
     var summaryDetail: String {
@@ -102,10 +102,7 @@ final class DiagnosticsSettingsModel: ObservableObject {
         if problemCount > 0 {
             return "可先使用下方的“一键刷新输入法”，再重新检查。"
         }
-        if attentionCount > 0 {
-            return "可选功能尚未完全配置，不影响普通拼音输入。"
-        }
-        return "安装、候选引擎、用户数据和更新通道均已就绪。"
+        return "注册记录不等于菜单可用；请从菜单切换到 Ni，并在常用应用中输入验证。"
     }
 
     var canRepair: Bool {
@@ -163,7 +160,7 @@ final class DiagnosticsSettingsModel: ObservableObject {
 
         repairTask?.cancel()
         isRepairing = true
-        repairMessage = "正在重新注册输入源并刷新菜单…"
+        repairMessage = "正在重新注册并提交启用请求…"
         let applicationURL = Self.canonicalApplicationURL
 
         repairTask = Task { [weak self] in
@@ -291,7 +288,7 @@ final class DiagnosticsSettingsModel: ObservableObject {
             kind: .inputSource,
             title: title(for: .inputSource),
             detail: enabled
-                ? "已注册并在键盘输入源中启用"
+                ? "注册记录标记为已启用；菜单切换与实际输入仍需验证"
                 : "已注册，但尚未在键盘输入源中启用",
             state: enabled ? .ready : .problem
         )
@@ -343,7 +340,7 @@ final class DiagnosticsSettingsModel: ObservableObject {
         let keyIsReady: Bool
         do {
             if preferences.provider.requiresAPIKey {
-                keyIsReady = !(try AIIMEKeychain.readAPIKey()).isEmpty
+                keyIsReady = !(try preferences.requestAPIKey()).isEmpty
             } else {
                 keyIsReady = true
             }
@@ -490,18 +487,17 @@ final class DiagnosticsSettingsModel: ObservableObject {
             )
         }
 
-        let domain = "gui/\(getuid())/com.apple.TextInputMenuAgent"
-        _ = runCommand(
-            URL(fileURLWithPath: "/bin/launchctl"),
-            arguments: ["kickstart", "-k", domain]
-        )
-        _ = runCommand(
+        let launch = runCommand(
             URL(fileURLWithPath: "/usr/bin/open"),
-            arguments: ["-g", "-j", applicationURL.path]
+            arguments: ["-g", applicationURL.path]
         )
+        guard launch.succeeded else {
+            return RepairResult(succeeded: false,
+                message: "已提交注册和启用请求，但启动失败：\(compactOutput(launch.output))")
+        }
         return RepairResult(
             succeeded: true,
-            message: "已重新注册并启用 Ni输入法，无需退出登录或重启。"
+            message: "已提交注册、启用和启动请求。请从菜单切换到 Ni，并输入 nihao 验证；这不代表实际输入已通过。"
         )
     }
 
@@ -509,26 +505,8 @@ final class DiagnosticsSettingsModel: ObservableObject {
         _ executableURL: URL,
         arguments: [String]
     ) -> DiagnosticsCommandResult {
-        let process = Process()
-        let pipe = Pipe()
-        process.executableURL = executableURL
-        process.arguments = arguments
-        process.standardOutput = pipe
-        process.standardError = pipe
-        do {
-            try process.run()
-            process.waitUntilExit()
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            return DiagnosticsCommandResult(
-                status: process.terminationStatus,
-                output: String(decoding: data, as: UTF8.self)
-            )
-        } catch {
-            return DiagnosticsCommandResult(
-                status: -1,
-                output: error.localizedDescription
-            )
-        }
+        let result = DiagnosticCommandRunner.run(executableURL, arguments: arguments)
+        return DiagnosticsCommandResult(status: result.status, output: result.output)
     }
 
     private static func stringProperty(

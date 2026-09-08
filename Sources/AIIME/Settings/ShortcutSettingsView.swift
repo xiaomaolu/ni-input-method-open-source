@@ -23,7 +23,7 @@ struct ShortcutSettingsView: View {
     var body: some View {
         SettingsPage(
             title: "快捷键",
-            subtitle: "\(ProductBrand.displayName)处理选词与翻页；输入法切换快捷键由 macOS 统一管理。"
+            subtitle: "自定义选词、翻页与翻译操作。"
         ) {
             Form {
                 Section("候选操作") {
@@ -80,9 +80,9 @@ struct ShortcutSettingsView: View {
                         Text("⇧ Tab")
                             .foregroundStyle(.secondary)
                     }
-                    Text("自动 AI 候选和普通双语释义都会跟随打字出现，不需要快捷键；Tab 只用于手动刷新，⇧ Tab 临时展开更多翻译选项。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    SettingsHelp("快捷键说明") {
+                        Text("自动 AI 候选和双语释义跟随输入出现；Tab 用于手动刷新，⇧ Tab 临时展开更多翻译选项。")
+                    }
                 }
 
                 Section("翻译交互") {
@@ -127,9 +127,9 @@ struct ShortcutSettingsView: View {
                             Text("Esc")
                                 .foregroundStyle(.secondary)
                         }
-                        Text("微信、Codex、浏览器等编辑器需要此辅助功能权限，才能在你未选中文字时安全选中并替换原句；原生编辑器通常无需权限。")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                        SettingsHelp("为什么需要兼容权限") {
+                            Text("微信、Codex、浏览器等编辑器需要辅助功能权限，才能安全选中并替换原句；原生编辑器通常无需权限。")
+                        }
                     } else {
                         LabeledContent("开始 / 结束") {
                             Text("再次按所选快捷键")
@@ -140,9 +140,7 @@ struct ShortcutSettingsView: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
-                    Text(inlineTranslationShortcutDescription)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    SettingsHelp("交互说明") { Text(inlineTranslationShortcutDescription) }
                 }
 
                 Section("持续翻译输入") {
@@ -158,9 +156,9 @@ struct ShortcutSettingsView: View {
                         Text("Esc")
                             .foregroundStyle(.secondary)
                     }
-                    Text("菜单栏开关始终可用；即使选择“完成后原位替换”，在当前 App 不允许读取文字时也会自动回退到持续翻译输入。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    SettingsHelp("模式切换说明") {
+                        Text("菜单栏开关始终可用；原位替换无法读取当前 App 文字时，自动退回持续翻译输入。")
+                    }
                 }
 
                 Section("符号与表情") {
@@ -186,9 +184,9 @@ struct ShortcutSettingsView: View {
                         Text("输入 duigou、jiantou、xinghao 等拼音")
                             .foregroundStyle(.secondary)
                     }
-                    Text("只能从预设符号中选择面板快捷键，不会占用字母或数字；再按一次触发符号可直接输入它本身。切换全角后，普通字母、数字和符号使用全角形式。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    SettingsHelp("符号输入说明") {
+                        Text("快捷键只能选择预设符号，不占用字母或数字；再按一次可输入符号本身。全角模式下，普通字母、数字和符号使用全角形式。")
+                    }
                 }
 
                 Section("系统输入法切换") {

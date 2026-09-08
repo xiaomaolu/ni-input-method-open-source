@@ -42,6 +42,7 @@ private enum LocalCandidateSource: Equatable {
     case rime(index: Int)
     case memory(text: String)
     case english(word: String)
+    case multilingual(text: String)
     case ai(text: String)
     case smart(SmartCandidateAction)
 }
@@ -67,7 +68,8 @@ private struct TranslationInputOutcome: Sendable {
 }
 
 private enum InlineTranslationPreparationResult {
-    case committed
+    case animationReady
+    case keyboardSelectionRequired(InlineTranslationKeyboardSelectionRequest)
     case permissionRequired
     case unsupported
 }
@@ -144,6 +146,7 @@ final class InputSession: NSObject, @unchecked Sendable {
     private let currentLocationAddressService: CurrentLocationAddressService
     private let marketQuoteService = MarketQuoteService()
     private let suppressAutomaticServicesForDiagnostics: Bool
+    private var credentialObserver: NSObjectProtocol?
     private var hasMarkedText = false
     private var currentPreedit = ""
     private var currentLocalCandidates: [String] = []
@@ -156,6 +159,8 @@ final class InputSession: NSObject, @unchecked Sendable {
     private var englishRawComposition = ""
     private var englishDirectMode = false
     private var currentEnglishIntent = EnglishIntentStrength.none
+    private var activeInputLanguage = NiInputLanguage.simplifiedChinese
+    private var multilingualRawComposition = ""
     private var aiOverlay = AIOverlayState.idle
     private var aiRequestTask: Task<Void, Never>?
     private var aiRequestIdentifier: UUID?
@@ -170,6 +175,8 @@ final class InputSession: NSObject, @unchecked Sendable {
     private var automaticAICandidateIdentifier: UUID?
     private var automaticAICandidateClient: (any IMKTextInput)?
     private var automaticAICandidate: String?
+    private var automaticAICandidateGloss: String?
+    private var candidateInteractionLocked = false
     private var automaticAICandidateHint: String?
     private var currentSmartCandidateAction: SmartCandidateAction?
     private var currentSmartMarketQuote: SmartMarketQuote?
@@ -198,6 +205,10 @@ final class InputSession: NSObject, @unchecked Sendable {
     private var inlineTranslationSelectionWrapperIsValid = false
     private var inlineTranslationAnimationHasMarkedText = false
     private var hasInlineTranslationMarkedText = false
+    private var inlineTranslationKeyboardSelectionToken:
+        InlineTranslationSyntheticKeyCoordinator.Token?
+    private var inlineTranslationKeyboardSelectionRequest:
+        InlineTranslationKeyboardSelectionRequest?
     private var tripleSpaceGesture = TripleSpaceGesture()
     private var tripleSpaceFlushTask: Task<Void, Never>?
     private var tripleSpaceFlushIdentifier: UUID?
@@ -275,6 +286,20 @@ final class InputSession: NSObject, @unchecked Sendable {
             CandidateWindowController()
         }
         super.init()
+        credentialObserver = NotificationCenter.default.addObserver(
+            forName: AIIMEKeychain.credentialsDidLoad, object: nil, queue: .main
+        ) { [weak self] _ in
+            guard let self, !self.suppressAutomaticServicesForDiagnostics,
+                  !self.currentPreedit.isEmpty,
+                  let client = self.lastInputClient else { return }
+            if self.automaticAICandidateTask == nil {
+                self.startAutomaticAICandidate(client: client)
+            }
+            if self.automaticTranslationTask == nil {
+                self.startAutomaticTranslationEnrichment(client: client)
+            }
+        }
+        activeInputLanguage = AIIMEPreferences.inputLanguage
         inputSourceObserver = DistributedNotificationCenter.default().addObserver(
             forName: Notification.Name(
                 kTISNotifySelectedKeyboardInputSourceChanged as String
@@ -297,6 +322,7 @@ final class InputSession: NSObject, @unchecked Sendable {
     }
 
     deinit {
+        if let credentialObserver { NotificationCenter.default.removeObserver(credentialObserver) }
         aiRequestTask?.cancel()
         automaticTranslationTask?.cancel()
         automaticAICandidateTask?.cancel()
@@ -313,6 +339,7 @@ final class InputSession: NSObject, @unchecked Sendable {
 
     @objc(aiimeActivateWithClient:)
     func activate(client sender: Any?) {
+        inputSourceTrace.recordOnce(.firstActivation)
         if let client = sender as? IMKTextInput {
             adoptInputClient(client)
         }
@@ -322,6 +349,17 @@ final class InputSession: NSObject, @unchecked Sendable {
 
     @objc(aiimeDeactivateWithClient:)
     func deactivate(client sender: Any?) {
+        if let token = inlineTranslationKeyboardSelectionToken,
+            InlineTranslationSyntheticKeyCoordinator.shared.isActive(token)
+        {
+            // Synthetic Shift+Left can make InputMethodKit rotate controller
+            // sessions for a web editor. Keep the owner session alive until
+            // the process-wide selection ticket has completed.
+            Self.logger.debug(
+                "Deferred inline translation cleanup during synthetic selection"
+            )
+            return
+        }
         if let client = (sender as? IMKTextInput) ?? lastInputClient {
             commitPendingComposition(client: client)
         } else {
@@ -345,6 +383,20 @@ final class InputSession: NSObject, @unchecked Sendable {
         UInt(NSEvent.EventTypeMask.keyDown.rawValue)
     }
 
+    @objc(aiimeVerifySyntheticSelectionPassThroughWithClient:)
+    func verifySyntheticSelectionPassThrough(client sender: Any?) -> Bool {
+        let coordinator = InlineTranslationSyntheticKeyCoordinator.shared
+        let token = coordinator.begin(expectedCount: 1)
+        defer { coordinator.end(token) }
+        let handled = aiimeInputDetailed(
+            nil,
+            key: 123,
+            modifiers: NSEvent.ModifierFlags.shift.rawValue,
+            client: sender
+        )
+        return !handled && coordinator.allEventsConsumed(for: token)
+    }
+
     @objc(aiimeHandleEvent:client:)
     func aiimeHandle(_ event: NSEvent?, client sender: Any?) -> Bool {
         guard let event, event.type == .keyDown, rimeSession.ready else {
@@ -352,6 +404,13 @@ final class InputSession: NSObject, @unchecked Sendable {
         }
 
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if InlineTranslationSyntheticKeyCoordinator.shared.consumeIfExpected(
+            keyCode: event.keyCode,
+            modifiers: flags,
+            client: sender as AnyObject?
+        ) {
+            return false
+        }
         if
             let client = sender as? IMKTextInput,
             matchesDirectInlineTranslationShortcut(
@@ -380,9 +439,6 @@ final class InputSession: NSObject, @unchecked Sendable {
         }
 
         let modifiers = Self.rimeModifiers(for: flags)
-        Self.logger.info(
-            "Received event keyCode=\(event.keyCode) rimeKey=\(rimeKey) modifiers=\(modifiers)"
-        )
         return processKey(
             rimeKey,
             modifiers: UInt(modifiers),
@@ -435,6 +491,13 @@ final class InputSession: NSObject, @unchecked Sendable {
     ) -> Bool {
         let eventFlags = NSEvent.ModifierFlags(rawValue: flags)
             .intersection(.deviceIndependentFlagsMask)
+        if InlineTranslationSyntheticKeyCoordinator.shared.consumeIfExpected(
+            keyCode: UInt16(truncatingIfNeeded: keyCode),
+            modifiers: eventFlags,
+            client: sender as AnyObject?
+        ) {
+            return false
+        }
         if
             let client = sender as? IMKTextInput,
             matchesDirectInlineTranslationShortcut(
@@ -473,14 +536,19 @@ final class InputSession: NSObject, @unchecked Sendable {
         ) else { return false }
 
         let modifiers = Self.rimeModifiers(for: eventFlags)
-        Self.logger.info(
-            "Received unpacked keyCode=\(keyCode) textLength=\(string?.utf16.count ?? 0) rimeKey=\(rimeKey) modifiers=\(modifiers)"
-        )
         return processKey(rimeKey, modifiers: UInt(modifiers), client: sender)
     }
 
     @objc(aiimeCommandNamed:client:)
     func aiimeCommand(_ selectorName: String, client sender: Any?) -> Bool {
+        if InlineTranslationSyntheticKeyCoordinator.shared
+            .consumeSelectionCommandIfExpected(
+                selectorName,
+                client: sender as AnyObject?
+            )
+        {
+            return false
+        }
         let rimeKey: Int
         var modifiers: UInt = 0
         switch selectorName {
@@ -511,20 +579,41 @@ final class InputSession: NSObject, @unchecked Sendable {
         default:
             return false
         }
-        Self.logger.info(
-            "Received command=\(selectorName, privacy: .public) rimeKey=\(rimeKey) modifiers=\(modifiers)"
-        )
         return processKey(rimeKey, modifiers: modifiers, client: sender)
     }
 
     @MainActor
     @objc(aiimeMenuForClient:)
     func aiimeMenu(client sender: Any?) -> NSMenu {
+        // IMK requesting our menu is not proof that the native source row is visible.
+        inputSourceTrace.recordOnce(.firstMenuRequest)
         if let client = sender as? IMKTextInput {
             lastInputClient = client
         }
         let menu = NSMenu(title: ProductBrand.displayName)
         menu.autoenablesItems = false
+        let currentLanguage = AIIMEPreferences.inputLanguage
+        let languageItem = NSMenuItem(
+            title: "输入语言：\(currentLanguage.localizedTitle)",
+            action: nil,
+            keyEquivalent: ""
+        )
+        let languageMenu = NSMenu(title: "输入语言")
+        languageMenu.autoenablesItems = false
+        for language in NiInputLanguage.allCases {
+            let item = NSMenuItem(
+                title: language.title,
+                action: #selector(selectInputLanguage(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.representedObject = language.rawValue
+            item.state = language == currentLanguage ? .on : .off
+            languageMenu.addItem(item)
+        }
+        languageItem.submenu = languageMenu
+        menu.addItem(languageItem)
+
         let translationInputItem = NSMenuItem(
             title: "持续翻译输入模式",
             action: #selector(toggleTranslationInputMode(_:)),
@@ -564,6 +653,56 @@ final class InputSession: NSObject, @unchecked Sendable {
         )
         menu.addItem(userDataItem)
         return menu
+    }
+
+    @MainActor
+    @objc private func selectInputLanguage(_ sender: NSMenuItem) {
+        guard
+            let rawValue = sender.representedObject as? String,
+            let language = NiInputLanguage(rawValue: rawValue)
+        else {
+            return
+        }
+        _ = setInputLanguage(language, client: lastInputClient)
+    }
+
+    @MainActor
+    @objc(aiimeSelectInputLanguageWithIdentifier:client:)
+    func aiimeSelectInputLanguage(
+        identifier: String,
+        client sender: Any?
+    ) -> Bool {
+        guard let language = NiInputLanguage(rawValue: identifier) else {
+            return false
+        }
+        let client = (sender as? IMKTextInput) ?? lastInputClient
+        return setInputLanguage(language, client: client)
+    }
+
+    @MainActor
+    private func setInputLanguage(
+        _ language: NiInputLanguage,
+        client: (any IMKTextInput)?
+    ) -> Bool {
+        if let client {
+            lastInputClient = client
+        }
+        guard language != activeInputLanguage else { return true }
+        if let client, hasPendingComposition {
+            commitPendingComposition(client: client)
+        } else if hasPendingComposition {
+            clearComposition(client: nil)
+        }
+        UserDefaults.standard.set(
+            language.rawValue,
+            forKey: AIIMEPreferences.Key.inputLanguage
+        )
+        activeInputLanguage = language
+        multilingualRawComposition = ""
+        Self.logger.notice(
+            "Selected input language \(language.rawValue, privacy: .public)"
+        )
+        return true
     }
 
     @MainActor
@@ -656,6 +795,52 @@ final class InputSession: NSObject, @unchecked Sendable {
         }
     }
 
+    @objc(aiimeDiagnosticAsyncCandidateStability)
+    func diagnosticAsyncCandidateStability() -> Bool {
+        guard suppressAutomaticServicesForDiagnostics, currentPreedit.isEmpty else { return false }
+        defer {
+            cancelAutomaticAICandidate(clearCandidate: true)
+            currentPreedit = ""
+            currentLocalCandidates = []
+            currentDisplayCandidates = []
+            currentDisplayHighlightedIndex = 0
+            currentLocalHighlightedIndex = 0
+        }
+        let full = "Please send the document to my colleague tomorrow morning, and include all the revised attachments."
+        let source = "明天请把文件发给同事"
+        currentPreedit = "ming tian qing ba wen jian fa gei tong shi"
+        currentLocalCandidates = [source, "明天", "名"]
+        rebuildDisplayCandidates()
+        let original = currentDisplayCandidates.map(\.item.text)
+        currentDisplayHighlightedIndex = original.count - 1
+        candidateInteractionLocked = true
+        automaticAICandidate = source
+        automaticAICandidateGloss = full
+        rebuildDisplayCandidates(preservingDisplayedSelection: true)
+        guard currentDisplayCandidates.map(\.item.text) == original,
+              currentDisplayHighlightedIndex == original.count - 1,
+              currentDisplayCandidates.first?.item.comment == full else { return false }
+        candidateInteractionLocked = false
+        rebuildDisplayCandidates(preservingDisplayedSelection: true)
+        guard currentDisplayCandidates.count >= 2,
+              currentDisplayCandidates[0].item.text == source,
+              currentDisplayCandidates[0].item.badge == nil,
+              currentDisplayCandidates[1].item.badge == .ni else { return false }
+        currentDisplayHighlightedIndex = 1
+        candidateInteractionLocked = true
+        let before = currentDisplayCandidates.map(\.item.text)
+        automaticAICandidate = "测式"
+        rebuildDisplayCandidates(preservingDisplayedSelection: true)
+        guard currentDisplayCandidates.map(\.item.text) == before,
+              currentDisplayHighlightedIndex == 1 else { return false }
+        let currentID = UUID()
+        automaticAICandidateIdentifier = currentID
+        failAutomaticAICandidate(UUID(), failure: .timeout)
+        guard automaticAICandidateIdentifier == currentID else { return false }
+        failAutomaticAICandidate(currentID, failure: .candidateSyllables)
+        return automaticAICandidateIdentifier == nil && automaticAICandidate == "测式"
+    }
+
     private func processInputString(
         _ string: String,
         flags: NSEvent.ModifierFlags,
@@ -716,6 +901,7 @@ final class InputSession: NSObject, @unchecked Sendable {
             || symbolPaletteVisible
             || !currentPreedit.isEmpty
             || !englishRawComposition.isEmpty
+            || !multilingualRawComposition.isEmpty
             || !rimeSession.rawInput.isEmpty
             || !translationInputSource.isEmpty
             || tripleSpaceGesture.pendingCount > 0
@@ -790,6 +976,7 @@ final class InputSession: NSObject, @unchecked Sendable {
             return false
         }
         adoptInputClient(client)
+        syncInputLanguageIfNeeded(client: client)
 
         if let handled = handleSymbolPaletteKey(
             rimeKey,
@@ -803,6 +990,14 @@ final class InputSession: NSObject, @unchecked Sendable {
             rimeKey,
             modifiers: modifiers,
             isRepeat: isRepeat,
+            client: client
+        ) {
+            return handled
+        }
+
+        if let handled = handleMultilingualInputKey(
+            rimeKey,
+            modifiers: modifiers,
             client: client
         ) {
             return handled
@@ -907,6 +1102,205 @@ final class InputSession: NSObject, @unchecked Sendable {
             englishRawComposition = previousEnglishRawComposition
         }
         return applyRimeResult(result, client: client)
+    }
+
+    private func syncInputLanguageIfNeeded(client: any IMKTextInput) {
+        let requestedLanguage = AIIMEPreferences.inputLanguage
+        guard requestedLanguage != activeInputLanguage else { return }
+        if hasPendingComposition {
+            commitPendingComposition(client: client)
+        }
+        activeInputLanguage = requestedLanguage
+        multilingualRawComposition = ""
+        Self.logger.notice(
+            "Switched input language to \(requestedLanguage.rawValue, privacy: .public)"
+        )
+    }
+
+    private func handleMultilingualInputKey(
+        _ rimeKey: Int,
+        modifiers: UInt,
+        client: any IMKTextInput
+    ) -> Bool? {
+        guard activeInputLanguage != .simplifiedChinese else { return nil }
+
+        if let character = multilingualInputCharacter(
+            for: rimeKey,
+            modifiers: modifiers
+        ) {
+            multilingualRawComposition.append(character)
+            refreshMultilingualComposition(client: client)
+            return true
+        }
+
+        switch rimeKey {
+        case 0xff08:
+            guard !multilingualRawComposition.isEmpty else { return nil }
+            multilingualRawComposition.removeLast()
+            if multilingualRawComposition.isEmpty {
+                clearComposition(client: client)
+            } else {
+                refreshMultilingualComposition(client: client)
+            }
+            return true
+        case 0x31...0x39:
+            guard !multilingualRawComposition.isEmpty else { return nil }
+            let index = rimeKey - 0x31
+            guard currentDisplayCandidates.indices.contains(index) else {
+                return true
+            }
+            return selectDisplayCandidate(at: index, client: client)
+        case 0x20:
+            guard let candidate = highlightedMultilingualCandidate else {
+                return nil
+            }
+            commitMultilingualCandidate(
+                candidate,
+                appendingSpace: activeInputLanguage != .japanese,
+                client: client
+            )
+            return true
+        case 0xff0d:
+            guard let candidate = highlightedMultilingualCandidate else {
+                return nil
+            }
+            commitMultilingualCandidate(candidate, client: client)
+            if translationInputMode.isEnabled,
+                !translationInputSource.isEmpty
+            {
+                commitTranslationInput(useSource: false, client: client)
+                return true
+            }
+            return false
+        case 0xff09, 0xff52, 0xff54:
+            guard !currentDisplayCandidates.isEmpty else { return true }
+            let delta: Int
+            if rimeKey == 0xff52 || (rimeKey == 0xff09 && modifiers & 1 != 0) {
+                delta = -1
+            } else {
+                delta = 1
+            }
+            let count = currentDisplayCandidates.count
+            currentDisplayHighlightedIndex = (
+                currentDisplayHighlightedIndex + delta + count
+            ) % count
+            showLocalCandidates(client: client)
+            return true
+        case 0xff1b:
+            guard !multilingualRawComposition.isEmpty else { return nil }
+            clearComposition(client: client)
+            return true
+        default:
+            guard let candidate = highlightedMultilingualCandidate else {
+                return nil
+            }
+            commitMultilingualCandidate(candidate, client: client)
+            // Let the host insert punctuation or perform cursor movement after
+            // the marked multilingual candidate has been committed.
+            return false
+        }
+    }
+
+    private func multilingualInputCharacter(
+        for rimeKey: Int,
+        modifiers: UInt
+    ) -> Character? {
+        guard modifiers & ~UInt(3) == 0 else { return nil }
+        if let letter = EnglishInputPolicy.character(
+            for: rimeKey,
+            shift: modifiers & 1 != 0,
+            capsLock: modifiers & 2 != 0
+        ) {
+            return letter
+        }
+        guard
+            activeInputLanguage == .japanese,
+            modifiers & 1 == 0,
+            let scalar = UnicodeScalar(rimeKey),
+            scalar == "'" || scalar == "-"
+        else {
+            return nil
+        }
+        return Character(String(scalar))
+    }
+
+    private var highlightedMultilingualCandidate: String? {
+        guard currentDisplayCandidates.indices.contains(
+            currentDisplayHighlightedIndex
+        ) else {
+            return nil
+        }
+        if case let .multilingual(text) = currentDisplayCandidates[
+            currentDisplayHighlightedIndex
+        ].source {
+            return text
+        }
+        return nil
+    }
+
+    private func refreshMultilingualComposition(
+        client: any IMKTextInput
+    ) {
+        cancelAutomaticTranslation()
+        cancelAutomaticAICandidate(clearCandidate: true)
+        cancelSmartMarketQuote(clearQuote: true)
+        resetAIOverlay(hideWindow: false)
+        rimeSession.clear()
+        resetEnglishCompositionState()
+
+        let candidates = MultilingualInputComposer.candidates(
+            for: multilingualRawComposition,
+            language: activeInputLanguage
+        )
+        currentPreedit = multilingualRawComposition
+        currentLocalCandidates = candidates.map(\.text)
+        currentLocalHighlightedIndex = 0
+        currentDisplayHighlightedIndex = 0
+        let limit = AIIMEPreferences.candidateSnapshot.count
+        currentDisplayCandidates = candidates.prefix(limit).map { candidate in
+            LocalDisplayCandidate(
+                item: CandidateDisplayItem(
+                    text: candidate.text,
+                    comment: candidate.comment,
+                    allowsTranslationAction: false
+                ),
+                source: .multilingual(text: candidate.text)
+            )
+        }
+
+        let markedText = candidates.first?.text ?? multilingualRawComposition
+        updateMarkedText(markedText, client: client)
+        showLocalCandidates(client: client)
+    }
+
+    private func commitMultilingualCandidate(
+        _ text: String,
+        appendingSpace: Bool = false,
+        client: any IMKTextInput
+    ) {
+        cancelAutomaticTranslation()
+        cancelAutomaticAICandidate(clearCandidate: true)
+        cancelSmartMarketQuote(clearQuote: true)
+        let committedText = appendingSpace ? text + " " : text
+        if translationInputMode.isEnabled {
+            appendTranslationInputSource(committedText, client: client)
+        } else {
+            client.insertText(
+                committedText,
+                replacementRange: NSRange(location: NSNotFound, length: 0)
+            )
+        }
+        hasMarkedText = false
+        multilingualRawComposition = ""
+        currentPreedit = ""
+        currentLocalCandidates = []
+        currentLocalHighlightedIndex = 0
+        currentDisplayCandidates = []
+        currentDisplayHighlightedIndex = 0
+        resetAIOverlay(hideWindow: true)
+        Self.logger.notice(
+            "Committed multilingual candidate language=\(self.activeInputLanguage.rawValue, privacy: .public) length=\(text.utf16.count)"
+        )
     }
 
     private func handleEnglishDirectKey(
@@ -1146,6 +1540,19 @@ final class InputSession: NSObject, @unchecked Sendable {
     private func rebuildDisplayCandidates(
         preservingDisplayedSelection: Bool = false
     ) {
+        if preservingDisplayedSelection, candidateInteractionLocked {
+            // After keyboard navigation or hover, never move or evict the
+            // item being selected. Only fill its translation in place.
+            currentDisplayCandidates = currentDisplayCandidates.map { candidate in
+                LocalDisplayCandidate(item: CandidateDisplayItem(
+                    text: candidate.item.text,
+                    comment: instantCandidateTranslation(for: candidate.item.text) ?? candidate.item.comment,
+                    badge: candidate.item.badge,
+                    allowsTranslationAction: candidate.item.allowsTranslationAction
+                ), source: candidate.source)
+            }
+            return
+        }
         currentEnglishIntent = .none
         let selectedSource = preservingDisplayedSelection
             && currentDisplayCandidates.indices.contains(
@@ -1437,6 +1844,10 @@ final class InputSession: NSObject, @unchecked Sendable {
                 false
             ),
             (
+                source == automaticAICandidate ? automaticAICandidateGloss.map { [$0] } ?? [] : [],
+                false
+            ),
+            (
                 translationCache.suggestions(for: source, limit: 1),
                 false
             ),
@@ -1456,10 +1867,11 @@ final class InputSession: NSObject, @unchecked Sendable {
                 )
                 if
                     !normalized.isEmpty,
+                    CandidateTranslationContent.complete(normalized, source: source) != nil,
                     Self.translationKey(normalized) != sourceKey
                 {
                     return ResolvedCandidateTranslation(
-                        text: String(normalized.prefix(96)),
+                        text: normalized,
                         isProvisional: isProvisional
                     )
                 }
@@ -1492,7 +1904,8 @@ final class InputSession: NSObject, @unchecked Sendable {
             return CandidateDisplayItem(
                 text: candidate.item.text,
                 comment: "翻译中…",
-                badge: candidate.item.badge
+                badge: candidate.item.badge,
+                allowsTranslationAction: false
             )
         }
         let highlightedIndex = currentDisplayHighlightedIndex
@@ -1511,7 +1924,8 @@ final class InputSession: NSObject, @unchecked Sendable {
                         at: index,
                         translation: translation
                     )
-                }
+                },
+                interactionBegan: { [weak self] in self?.candidateInteractionLocked = true }
             )
         }
     }
@@ -1794,7 +2208,7 @@ final class InputSession: NSObject, @unchecked Sendable {
             rememberCandidateSelection(text)
         case let .english(word):
             rememberCandidateSelection(word)
-        case .smart:
+        case .multilingual, .smart:
             break
         }
         translationMemory.record(
@@ -2049,18 +2463,6 @@ final class InputSession: NSObject, @unchecked Sendable {
         else {
             return
         }
-        let twelveDataAPIKey = instrument.kind == .usEquity
-            ? ((try? AIIMEKeychain.readTwelveDataAPIKey()) ?? "")
-            : ""
-        if instrument.kind == .usEquity,
-            preferences.stockQuoteProxyEndpoint.trimmingCharacters(
-                in: .whitespacesAndNewlines
-            ).isEmpty,
-            twelveDataAPIKey.isEmpty
-        {
-            return
-        }
-
         smartMarketQuoteTask?.cancel()
         let requestIdentifier = UUID()
         let composition = currentPreedit
@@ -2071,6 +2473,11 @@ final class InputSession: NSObject, @unchecked Sendable {
         currentSmartMarketQuoteError = nil
         smartMarketQuoteTask = Task { [weak self] in
             do {
+                let needsKey = instrument.kind == .usEquity
+                    && endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                let twelveDataAPIKey = needsKey
+                    ? try await AIIMEKeychain.inputMarketAPIKeyWhenReady() : ""
+                try Task.checkCancellation()
                 let quote = try await service.quote(
                     for: instrument,
                     stockProxyEndpoint: endpoint,
@@ -2180,19 +2587,20 @@ final class InputSession: NSObject, @unchecked Sendable {
             configuration = AIServiceConfiguration(
                 endpoint: preferences.endpoint,
                 model: preferences.model,
-                apiKey: try AIIMEKeychain.readAPIKey(),
+                apiKey: try preferences.requestAPIKey(),
                 requiresAPIKey: preferences.provider.requiresAPIKey,
                 provider: preferences.provider
             )
             try configuration.validate()
         } catch {
-            let reason = error.localizedDescription
-            automaticAICandidateHint = "Ni AI 未配置"
+            automaticAICandidateHint = (error as? AIIMEKeychain.KeychainError).map { _ in
+                "Ni AI 凭据待就绪，可在设置中授权"
+            } ?? "Ni AI 未配置"
             if isAIOverlayIdle {
                 showLocalCandidates(client: client)
             }
-            Self.logger.debug(
-                "Automatic AI candidate skipped reason=\(reason, privacy: .private)"
+            Self.logger.notice(
+                "Automatic AI candidate skipped reason=\(AIRequestFailure(error).rawValue, privacy: .public)"
             )
             return
         }
@@ -2262,10 +2670,6 @@ final class InputSession: NSObject, @unchecked Sendable {
             context: context,
             suggestionCount: 1
         )
-        let service = OpenAICompatibleClient(
-            configuration: configuration,
-            timeout: 12
-        )
         let scheduledAt = Date()
         automaticAICandidateTask = Task { [weak self] in
             do {
@@ -2273,28 +2677,27 @@ final class InputSession: NSObject, @unchecked Sendable {
                     nanoseconds: AICandidateLatencyPolicy.debounceNanoseconds
                 )
                 let startedAt = Date()
-                let response = try await service.stream(
-                    messages: messages,
-                    purpose: .candidate
-                ) { [weak self] partialResponse in
-                    guard
-                        let generated = AICandidateGenerator
-                            .streamableRankedCandidateSuggestions(
-                                from: partialResponse,
-                                context: context,
-                                limit: 1
-                            ).first
-                    else {
-                        return
-                    }
+                let response = try await AICandidateRetryPolicy.run(mayRetry: { [weak self] in
                     await MainActor.run { [weak self] in
-                        self?.previewAutomaticAICandidate(
-                            requestIdentifier,
-                            composition: composition,
-                            context: context,
-                            generated: generated,
-                            elapsed: Date().timeIntervalSince(scheduledAt)
-                        )
+                        self?.automaticAICandidateIdentifier == requestIdentifier
+                            && self?.currentPreedit == composition
+                            && self?.automaticAICandidate == nil
+                            && AIIMEPreferences.aiSnapshot.allowed
+                            && AIIMEPreferences.aiSnapshot.candidateReferenceEnabled
+                    }
+                }) { [weak self] attempt, remaining in
+                    Self.logger.notice("Automatic AI candidate request=\(requestIdentifier.uuidString, privacy: .public) attempt=\(attempt) phase=request")
+                    let service = OpenAICompatibleClient(configuration: configuration, timeout: remaining)
+                    return try await service.stream(messages: messages, purpose: .candidate,
+                                                    requestIdentifier: requestIdentifier) { [weak self] partialResponse in
+                        guard let generated = AICandidateStreamPreview.suggestion(from: partialResponse),
+                              AICandidateRankingPolicy.isPlausible(generated.text, for: context),
+                              AICandidateRankingPolicy.isCacheWorthy(generated, for: context) else { return }
+                        await MainActor.run { [weak self] in
+                            self?.previewAutomaticAICandidate(requestIdentifier, composition: composition,
+                                context: context, generated: generated,
+                                elapsed: Date().timeIntervalSince(scheduledAt))
+                        }
                     }
                 }
                 try Task.checkCancellation()
@@ -2331,11 +2734,11 @@ final class InputSession: NSObject, @unchecked Sendable {
                 return
             } catch {
                 guard !Task.isCancelled else { return }
-                let reason = error.localizedDescription
+                let failure = AIRequestFailure(error)
                 await MainActor.run { [weak self] in
                     self?.failAutomaticAICandidate(
                         requestIdentifier,
-                        reason: reason
+                        failure: failure
                     )
                 }
             }
@@ -2356,32 +2759,30 @@ final class InputSession: NSObject, @unchecked Sendable {
         guard
             automaticAICandidateIdentifier == requestIdentifier,
             currentPreedit == composition,
-            automaticAICandidate == nil,
+            automaticAICandidate == nil || automaticAICandidate == resolved.text,
+            !candidateInteractionLocked || automaticAICandidate == resolved.text,
             AIIMEPreferences.aiSnapshot.allowed,
             AIIMEPreferences.aiSnapshot.candidateReferenceEnabled,
             let client = automaticAICandidateClient
         else {
             return
         }
-        storeAutomaticCandidateGlossIfAvailable(resolved)
-        // When translations are enabled, never flash a bare AI row and fill
-        // its meaning later. Stream previews are shown only if a local/cached
-        // gloss is already available; novel candidates arrive with the gloss
-        // from the completed AI response.
-        if AIIMEPreferences.aiSnapshot.translationEnabled,
-            instantCandidateTranslation(for: resolved.text) == nil
-        {
-            return
-        }
+        let isFirstPreview = automaticAICandidate == nil
+        let gloss = CandidateTranslationContent.englishGloss(resolved.gloss, source: resolved.text,
+            limit: automaticCandidateGlossLimit(context: context))
+        guard isFirstPreview || gloss != automaticAICandidateGloss else { return }
+        // Preview state is session-only; persist only after stream completion
+        // and final candidate validation. Never wait for gloss to show text.
+        automaticAICandidateGloss = gloss
         automaticAICandidate = resolved.text
         automaticAICandidateHint = nil
         rebuildDisplayCandidates(preservingDisplayedSelection: true)
         if isAIOverlayIdle {
             showLocalCandidates(client: client)
         }
-        Self.logger.notice(
-            "Automatic AI candidate first stream candidate elapsed=\(elapsed, format: .fixed(precision: 2))s"
-        )
+        if isFirstPreview {
+            Self.logger.notice("Automatic AI candidate request=\(requestIdentifier.uuidString, privacy: .public) phase=preview elapsed=\(elapsed, format: .fixed(precision: 2))s")
+        }
     }
 
     private func finishAutomaticAICandidate(
@@ -2405,10 +2806,19 @@ final class InputSession: NSObject, @unchecked Sendable {
         automaticAICandidateTask = nil
         automaticAICandidateIdentifier = nil
         automaticAICandidateClient = nil
-        storeAutomaticCandidateGlossIfAvailable(generated)
-        automaticAICandidate = generated.text
+        let completedGloss = CandidateTranslationContent.englishGloss(generated.gloss, source: generated.text,
+            limit: automaticCandidateGlossLimit(context: context))
+        // Feedback must describe the candidate actually shown, not a newer
+        // answer that was deferred while the user was choosing a word.
+        if !candidateInteractionLocked || automaticAICandidate == generated.text {
+            automaticAICandidateGloss = completedGloss
+            automaticAICandidate = generated.text
+        }
         automaticAICandidateHint = nil
         if AICandidateRankingPolicy.isCacheWorthy(generated, for: context) {
+            if let gloss = completedGloss {
+                translationCache.store(source: generated.text, translation: gloss)
+            }
             storeAutomaticCandidate(generated.text, for: signature)
             if let fastSignature {
                 storeAutomaticCandidate(generated.text, for: fastSignature)
@@ -2424,13 +2834,13 @@ final class InputSession: NSObject, @unchecked Sendable {
             automaticTranslationNeedsRefresh = true
         }
         Self.logger.notice(
-            "Automatic AI candidate inserted elapsed=\(elapsed, format: .fixed(precision: 2))s"
+            "Automatic AI candidate request=\(requestIdentifier.uuidString, privacy: .public) phase=accepted elapsed=\(elapsed, format: .fixed(precision: 2))s deferredForSelection=\(self.candidateInteractionLocked)"
         )
     }
 
     private func failAutomaticAICandidate(
         _ requestIdentifier: UUID,
-        reason: String
+        failure: AIRequestFailure
     ) {
         guard automaticAICandidateIdentifier == requestIdentifier else {
             return
@@ -2439,12 +2849,16 @@ final class InputSession: NSObject, @unchecked Sendable {
         automaticAICandidateTask = nil
         automaticAICandidateIdentifier = nil
         automaticAICandidateClient = nil
-        automaticAICandidateHint = "Ni AI 暂未返回"
+        automaticAICandidateGloss = nil
+        // A validated Chinese preview remains usable even if translation
+        // fails. Do not label that successful candidate as a failed request.
+        automaticAICandidateHint = automaticAICandidate == nil ? failure.candidateHint : nil
+        rebuildDisplayCandidates(preservingDisplayedSelection: true)
         if let client, isAIOverlayIdle {
             showLocalCandidates(client: client)
         }
-        Self.logger.debug(
-            "Automatic AI candidate failed reason=\(reason, privacy: .private)"
+        Self.logger.notice(
+            "Automatic AI candidate request=\(requestIdentifier.uuidString, privacy: .public) phase=failed reason=\(failure.rawValue, privacy: .public) retainedCandidate=\(self.automaticAICandidate != nil)"
         )
     }
 
@@ -2455,7 +2869,9 @@ final class InputSession: NSObject, @unchecked Sendable {
         automaticAICandidateClient = nil
         if clearCandidate {
             automaticAICandidate = nil
+            automaticAICandidateGloss = nil
             automaticAICandidateHint = nil
+            candidateInteractionLocked = false
         }
     }
 
@@ -2464,7 +2880,7 @@ final class InputSession: NSObject, @unchecked Sendable {
         configuration: AIServiceConfiguration
     ) -> String {
         ([
-            "intent-v7-natural-gloss",
+            "intent-v8-complete-gloss",
             Self.translationKey(configuration.endpoint),
             Self.translationKey(configuration.model),
             Self.translationKey(context.pinyin),
@@ -2486,7 +2902,7 @@ final class InputSession: NSObject, @unchecked Sendable {
         configuration: AIServiceConfiguration
     ) -> String {
         ([
-            "intent-v7-natural-gloss-fast",
+            "intent-v8-complete-gloss-fast",
             Self.translationKey(configuration.endpoint),
             Self.translationKey(configuration.model),
             Self.translationKey(context.pinyin),
@@ -2519,14 +2935,16 @@ final class InputSession: NSObject, @unchecked Sendable {
     }
 
     private func prepareAICandidateService() {
+        guard !suppressAutomaticServicesForDiagnostics else { return }
         let preferences = AIIMEPreferences.aiSnapshot
-        guard preferences.allowed, preferences.candidateReferenceEnabled else {
+        guard preferences.allowed,
+              preferences.candidateReferenceEnabled || preferences.translationEnabled else {
             return
         }
         let configuration = AIServiceConfiguration(
             endpoint: preferences.endpoint,
             model: preferences.model,
-            apiKey: (try? AIIMEKeychain.readAPIKey()) ?? "",
+            apiKey: (try? preferences.requestAPIKey()) ?? "",
             requiresAPIKey: preferences.provider.requiresAPIKey,
             provider: preferences.provider
         )
@@ -2657,27 +3075,12 @@ final class InputSession: NSObject, @unchecked Sendable {
         )
     }
 
-    private func storeAutomaticCandidateGlossIfAvailable(
-        _ suggestion: AICandidateSuggestion
-    ) {
-        guard
-            let gloss = TranslationDisplayFormatter.summary(
-                suggestion.gloss,
-                maximumMeanings: 1,
-                maximumCharacters: 32
-            ),
-            gloss.unicodeScalars.contains(where: {
-                $0.isASCII && CharacterSet.letters.contains($0)
-            }),
-            Self.translationKey(gloss)
-                != Self.translationKey(suggestion.text)
-        else {
-            return
+    private func automaticCandidateGlossLimit(context: AICandidateRequestContext) -> Int {
+        guard AIIMEPreferences.aiSnapshot.provider == .niLocal else {
+            return CandidateTranslationContent.maximumCharacters
         }
-        translationCache.store(
-            source: suggestion.text,
-            translation: gloss
-        )
+        return AICandidateOutputBudget(messages: AICandidateGenerator.messages(context: context, suggestionCount: 1))
+            .maximumGlossCharacters
     }
 
     private func storeAutomaticCandidate(
@@ -2702,6 +3105,7 @@ final class InputSession: NSObject, @unchecked Sendable {
         client: any IMKTextInput
     ) {
         guard !currentDisplayCandidates.isEmpty else { return }
+        candidateInteractionLocked = true
         currentDisplayHighlightedIndex = min(
             max(currentDisplayHighlightedIndex + delta, 0),
             currentDisplayCandidates.count - 1
@@ -2747,6 +3151,9 @@ final class InputSession: NSObject, @unchecked Sendable {
             return true
         case let .english(word):
             commitEnglishCandidate(word, client: client)
+            return true
+        case let .multilingual(text):
+            commitMultilingualCandidate(text, client: client)
             return true
         case let .ai(text):
             rememberCandidateSelection(text)
@@ -2901,6 +3308,8 @@ final class InputSession: NSObject, @unchecked Sendable {
             return text
         case let .english(word):
             return word
+        case let .multilingual(text):
+            return text
         case let .ai(text):
             return text
         case .smart:
@@ -3096,36 +3505,6 @@ final class InputSession: NSObject, @unchecked Sendable {
         aiRequestIdentifier = nil
 
         let preferences = AIIMEPreferences.aiSnapshot
-        let apiKey: String
-        do {
-            apiKey = try AIIMEKeychain.readAPIKey()
-        } catch {
-            showAIMessage(
-                requestKind,
-                message: error.localizedDescription,
-                client: client
-            )
-            return
-        }
-
-        let configuration = AIServiceConfiguration(
-            endpoint: preferences.endpoint,
-            model: preferences.model,
-            apiKey: apiKey,
-            requiresAPIKey: preferences.provider.requiresAPIKey,
-            provider: preferences.provider
-        )
-        do {
-            try configuration.validate()
-        } catch {
-            showAIMessage(
-                requestKind,
-                message: error.localizedDescription,
-                client: client
-            )
-            return
-        }
-
         let context = aiCandidateRequestContext(
             preferences: preferences,
             client: client,
@@ -3146,12 +3525,18 @@ final class InputSession: NSObject, @unchecked Sendable {
             "User initiated an AI request kind=\(requestKind.title, privacy: .public)"
         )
 
-        let service = OpenAICompatibleClient(
-            configuration: configuration,
-            timeout: 25
-        )
         aiRequestTask = Task { [weak self] in
             do {
+                let configuration = AIServiceConfiguration(
+                    endpoint: preferences.endpoint,
+                    model: preferences.model,
+                    apiKey: try await preferences.requestAPIKeyWhenReady(),
+                    requiresAPIKey: preferences.provider.requiresAPIKey,
+                    provider: preferences.provider
+                )
+                try Task.checkCancellation()
+                try configuration.validate()
+                let service = OpenAICompatibleClient(configuration: configuration, timeout: 25)
                 let response = try await service.complete(
                     messages: messages,
                     purpose: .candidate
@@ -3246,27 +3631,6 @@ final class InputSession: NSObject, @unchecked Sendable {
         let preferences = AIIMEPreferences.aiSnapshot
         let useSystemTranslation = preferences.systemTranslationEnabled
             && SystemTranslationService.isAvailable
-        var remoteConfiguration: AIServiceConfiguration?
-        var remoteConfigurationError: String?
-        if includeRemote {
-            do {
-                let apiKey = try AIIMEKeychain.readAPIKey()
-                let configuration = AIServiceConfiguration(
-                    endpoint: preferences.endpoint,
-                    model: preferences.resolvedTranslationModel,
-                    apiKey: apiKey,
-                    requiresAPIKey: preferences.provider.requiresAPIKey,
-                    provider: preferences.provider
-                )
-                try configuration.validate()
-                remoteConfiguration = configuration
-            } catch {
-                remoteConfigurationError = String(
-                    error.localizedDescription.prefix(160)
-                )
-            }
-        }
-
         let composition = currentPreedit
         let requestIdentifier = UUID()
         let initialCandidates = generatedCandidates
@@ -3278,6 +3642,9 @@ final class InputSession: NSObject, @unchecked Sendable {
         }
 
         aiRequestTask = Task { [weak self] in
+            // Schedule credentials without delaying an available local result.
+            if includeRemote { _ = try? preferences.requestAPIKey() }
+            guard !Task.isCancelled else { return }
             var seen = Set(initialCandidates.map {
                 Self.translationKey($0.text)
             })
@@ -3304,7 +3671,18 @@ final class InputSession: NSObject, @unchecked Sendable {
                 }
             }
 
-            var pipelineError = remoteConfigurationError
+            var remoteConfiguration: AIServiceConfiguration?
+            var pipelineError: String?
+            if includeRemote, seen.count < 2 {
+                do {
+                    remoteConfiguration = try await Self.remoteTranslationConfigurationWhenReady(
+                        preferences: preferences
+                    )
+                } catch {
+                    pipelineError = String(error.localizedDescription.prefix(160))
+                }
+            }
+            guard !Task.isCancelled else { return }
             if
                 includeRemote,
                 seen.count < 2,
@@ -4094,26 +4472,18 @@ final class InputSession: NSObject, @unchecked Sendable {
         let preferences = AIIMEPreferences.aiSnapshot
         let useSystemTranslation = preferences.systemTranslationEnabled
             && SystemTranslationService.isAvailable
-        var remoteConfiguration: AIServiceConfiguration?
-        var remoteConfigurationFailure: Error?
-        do {
-            remoteConfiguration = try remoteTranslationConfiguration(
-                preferences: preferences,
-                purpose: .userInitiated
-            )
-        } catch {
-            remoteConfigurationFailure = error
-            Self.logger.error(
-                "Inline translation configuration unavailable errorType=\(String(describing: type(of: error)), privacy: .public) reason=\(error.localizedDescription, privacy: .private)"
-            )
-        }
+        let useRemote = AITranslationNetworkPolicy.allowsRemoteRequest(
+            aiAllowed: preferences.allowed,
+            automaticEnrichmentEnabled: preferences.automaticTranslationNetworkEnabled,
+            purpose: .userInitiated
+        )
 
-        guard useSystemTranslation || remoteConfiguration != nil else {
+        guard useSystemTranslation || useRemote else {
             let message: String
             if !preferences.allowed {
-                message = "未开启联网 AI，且本机离线翻译不可用；已保留原文"
-            } else if let remoteConfigurationFailure {
-                message = "AI 翻译配置不可用：\(String(remoteConfigurationFailure.localizedDescription.prefix(80)))"
+                message = preferences.provider == .niLocal
+                    ? "本地模型尚未就绪，请在设置中查看状态；已保留原文"
+                    : "未开启联网 AI，且本机离线翻译不可用；已保留原文"
             } else {
                 message = "没有可用的翻译服务，已保留原文"
             }
@@ -4143,15 +4513,15 @@ final class InputSession: NSObject, @unchecked Sendable {
                             )
                         }
                     }
-                    if let remoteConfiguration {
+                    if useRemote {
                         group.addTask { [weak self] in
-                            let service = OpenAICompatibleClient(
-                                configuration: remoteConfiguration,
-                                timeout: 12
-                            )
                             let messages = AIStreamingTranslationGenerator
                                 .messages(text: context.source)
                             do {
+                                let configuration = try await Self.remoteTranslationConfigurationWhenReady(
+                                    preferences: preferences
+                                )
+                                let service = OpenAICompatibleClient(configuration: configuration, timeout: 12)
                                 let response: String
                                 do {
                                     response = try await service.stream(
@@ -4234,11 +4604,13 @@ final class InputSession: NSObject, @unchecked Sendable {
             } catch is CancellationError {
                 return
             } catch {
+                guard !Task.isCancelled, !AIClientCancellationPolicy.isCancellation(error) else { return }
+                Self.logger.notice("Inline translation request=\(identifier.uuidString, privacy: .public) phase=failed reason=\(AIRequestFailure(error).rawValue, privacy: .public)")
                 await MainActor.run { [weak self] in
                     self?.failInlineTranslation(
                         identifier,
                         source: context.source,
-                        message: "翻译失败，已保留原文"
+                        message: "翻译未完成，已保留原文；可再按快捷键重试"
                     )
                 }
             }
@@ -4312,12 +4684,20 @@ final class InputSession: NSObject, @unchecked Sendable {
         }
 
         switch prepareInlineTranslationReplacement(client: client) {
-        case .committed:
+        case .animationReady:
             beginInlineTranslationAnimation(
                 identifier,
                 source: source,
                 result: value,
                 client: client
+            )
+            return
+        case let .keyboardSelectionRequired(request):
+            beginInlineTranslationKeyboardSelection(
+                identifier,
+                source: source,
+                result: value,
+                request: request
             )
             return
         case .permissionRequired:
@@ -4354,7 +4734,7 @@ final class InputSession: NSObject, @unchecked Sendable {
             guard inlineTranslationSelectionWrapperIsValid else {
                 return .unsupported
             }
-            return .committed
+            return .animationReady
         }
 
         guard
@@ -4371,7 +4751,8 @@ final class InputSession: NSObject, @unchecked Sendable {
             replacementRange,
             client: client
         ) {
-            return .committed
+            Self.logger.debug("Inline replacement selected through text client")
+            return .animationReady
         }
 
         // Electron/WebKit editors can expose readable IMK ranges while
@@ -4382,15 +4763,20 @@ final class InputSession: NSObject, @unchecked Sendable {
             .selectSourceImmediatelyBeforeCaret(inlineTranslationSource)
         switch accessibilityRangeResult {
         case .selected:
-            return .committed
+            Self.logger.debug("Inline replacement selected through AX range")
+            return .animationReady
         case .selectedNeedsClientVerification:
             if waitForInlineTranslationClientSelection(
                 replacementRange,
                 client: client
             ) {
-                return .committed
+                Self.logger.debug("AX selection verified through IMK")
+                return .animationReady
             }
             InlineTranslationAccessibilityBridge.restoreCaretAfterSelection()
+            Self.logger.notice("AX selection was not reflected by IMK; restored caret")
+        case .keyboardSelectionRequired:
+            break
         case .permissionRequired:
             return .permissionRequired
         case .unsupported:
@@ -4400,28 +4786,198 @@ final class InputSession: NSObject, @unchecked Sendable {
         // WeChat and some Chromium editors support ordinary keyboard
         // selection even when their Accessibility text-range attributes are
         // unavailable. This path is permission-gated and source-verified.
-        switch InlineTranslationAccessibilityBridge.selectSourceUsingKeyboard(
-            inlineTranslationSource
-        ) {
+        switch InlineTranslationAccessibilityBridge
+            .prepareSourceSelectionUsingKeyboard(inlineTranslationSource)
+        {
         case .selected:
-            return .committed
+            Self.logger.debug("Keyboard selection verified through AX")
+            return .animationReady
         case .selectedNeedsClientVerification:
-            guard waitForInlineTranslationClientSelection(
+            if waitForInlineTranslationClientSelection(
                 replacementRange,
                 client: client
+            ) {
+                Self.logger.debug("Keyboard selection verified through IMK")
+                return .animationReady
+            }
+            InlineTranslationAccessibilityBridge.restoreCaretAfterSelection()
+            Self.logger.notice(
+                "Unverified keyboard selection rejected; restored visible selection"
+            )
+            return .unsupported
+        case let .keyboardSelectionRequired(request):
+            guard InlineTranslationDeterministicSelectionPolicy.isEligible(
+                source: inlineTranslationSource,
+                sourceWasVerifiedBeforeSelection: true,
+                postedBackwardStepCount: request.stepCount,
+                targetRemainedFrontmost: true
             ) else {
-                if client.selectedRange().length > 0 {
-                    InlineTranslationAccessibilityBridge
-                        .restoreCaretAfterSelection()
-                }
                 return .unsupported
             }
-            return .committed
+            return .keyboardSelectionRequired(request)
         case .permissionRequired:
             return .permissionRequired
         case .unsupported:
             return .unsupported
         }
+    }
+
+    private func beginInlineTranslationKeyboardSelection(
+        _ identifier: UUID,
+        source: String,
+        result: String,
+        request: InlineTranslationKeyboardSelectionRequest
+    ) {
+        let coordinator = InlineTranslationSyntheticKeyCoordinator.shared
+        let token = coordinator.begin(expectedCount: request.stepCount)
+        inlineTranslationKeyboardSelectionToken = token
+        inlineTranslationKeyboardSelectionRequest = request
+        inlineTranslationTask = Task { [self] in
+            do {
+                // Return from the current InputMethodKit callback before the
+                // first synthetic event is posted. Otherwise those events
+                // re-enter this session while it is still preparing them.
+                try await Task.sleep(nanoseconds: 12_000_000)
+                guard coordinator.isActive(token) else { return }
+                guard await InlineTranslationAccessibilityBridge
+                    .postSourceSelectionUsingKeyboard(request)
+                else {
+                    await MainActor.run {
+                        self.failInlineTranslationKeyboardSelection(
+                            identifier,
+                            source: source,
+                            request: request,
+                            token: token,
+                            message: "当前编辑器无法完成原文选择，已保留原文"
+                        )
+                    }
+                    return
+                }
+
+                let timeout = min(
+                    2.5,
+                    max(0.7, 0.35 + Double(request.stepCount) * 0.015)
+                )
+                let deadline = ProcessInfo.processInfo.systemUptime + timeout
+                while coordinator.isActive(token),
+                    !coordinator.allEventsConsumed(for: token),
+                    ProcessInfo.processInfo.systemUptime < deadline
+                {
+                    try await Task.sleep(nanoseconds: 10_000_000)
+                }
+                guard coordinator.allEventsConsumed(for: token) else {
+                    await MainActor.run {
+                        self.failInlineTranslationKeyboardSelection(
+                            identifier,
+                            source: source,
+                            request: request,
+                            token: token,
+                            message: "当前编辑器未完成原文选择，已保留原文"
+                        )
+                    }
+                    return
+                }
+
+                // The input method observes a synthetic key before the host
+                // editor applies it. Leave one display turn after the final
+                // callback so setMarkedText replaces the real visible range.
+                try await Task.sleep(nanoseconds: 55_000_000)
+                await MainActor.run {
+                    self.completeInlineTranslationKeyboardSelection(
+                        identifier,
+                        source: source,
+                        result: result,
+                        request: request,
+                        token: token
+                    )
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                await MainActor.run {
+                    self.failInlineTranslationKeyboardSelection(
+                        identifier,
+                        source: source,
+                        request: request,
+                        token: token,
+                        message: "原位翻译被中断，已保留原文"
+                    )
+                }
+            }
+        }
+        Self.logger.notice(
+            "Scheduled asynchronous keyboard selection steps=\(request.stepCount, privacy: .public)"
+        )
+    }
+
+    private func completeInlineTranslationKeyboardSelection(
+        _ identifier: UUID,
+        source: String,
+        result: String,
+        request: InlineTranslationKeyboardSelectionRequest,
+        token: InlineTranslationSyntheticKeyCoordinator.Token
+    ) {
+        let coordinator = InlineTranslationSyntheticKeyCoordinator.shared
+        guard
+            inlineTranslationRequestIdentifier == identifier,
+            inlineTranslationSource == source,
+            inlineTranslationKeyboardSelectionToken == token,
+            coordinator.isActive(token),
+            coordinator.allEventsConsumed(for: token),
+            InlineTranslationAccessibilityBridge
+                .keyboardSelectionTargetIsStillFrontmost(request),
+            let client = (coordinator.latestClient(for: token)
+                as? IMKTextInput) ?? inlineTranslationClient
+        else {
+            failInlineTranslationKeyboardSelection(
+                identifier,
+                source: source,
+                request: request,
+                token: token,
+                message: "目标窗口已变化，已取消原位翻译"
+            )
+            return
+        }
+
+        inlineTranslationClient = client
+        beginInlineTranslationAnimation(
+            identifier,
+            source: source,
+            result: result,
+            client: client
+        )
+        coordinator.end(token)
+        inlineTranslationKeyboardSelectionToken = nil
+        inlineTranslationKeyboardSelectionRequest = nil
+        Self.logger.notice(
+            "Completed asynchronous keyboard selection and started replacement animation"
+        )
+    }
+
+    private func failInlineTranslationKeyboardSelection(
+        _ identifier: UUID,
+        source: String,
+        request: InlineTranslationKeyboardSelectionRequest,
+        token: InlineTranslationSyntheticKeyCoordinator.Token,
+        message: String
+    ) {
+        let coordinator = InlineTranslationSyntheticKeyCoordinator.shared
+        let selectedSomething = coordinator.consumedCount(for: token) > 0
+        coordinator.end(token)
+        inlineTranslationKeyboardSelectionToken = nil
+        inlineTranslationKeyboardSelectionRequest = nil
+        if selectedSomething,
+            InlineTranslationAccessibilityBridge
+                .keyboardSelectionTargetIsStillFrontmost(request)
+        {
+            InlineTranslationAccessibilityBridge
+                .restoreCaretAfterKeyboardSelection(request)
+        }
+        failInlineTranslation(
+            identifier,
+            source: source,
+            message: message
+        )
     }
 
     private func beginInlineTranslationAnimation(
@@ -4446,9 +5002,9 @@ final class InputSession: NSObject, @unchecked Sendable {
             sourceCharacterCount: source.count,
             translationCharacterCount: result.count
         )
-        inlineTranslationTask = Task { [weak self] in
+        inlineTranslationTask = Task { [self] in
             do {
-                try await self?.animateInlineTranslation(
+                try await self.animateInlineTranslation(
                     identifier,
                     source: source,
                     result: result,
@@ -4457,8 +5013,8 @@ final class InputSession: NSObject, @unchecked Sendable {
                     plan: plan
                 )
                 try Task.checkCancellation()
-                await MainActor.run { [weak self] in
-                    self?.completeInlineTranslationAnimation(
+                await MainActor.run {
+                    self.completeInlineTranslationAnimation(
                         identifier,
                         source: source,
                         result: result,
@@ -4637,12 +5193,34 @@ final class InputSession: NSObject, @unchecked Sendable {
     ) -> Bool {
         // Native editors accept standard responder selection commands. This
         // remains the permission-free first choice.
-        for _ in inlineTranslationSource {
+        var selectedSource = ""
+        for character in inlineTranslationSource.reversed() {
             guard AIIMEPerformTextInputCommand(
                 client,
                 #selector(NSResponder.moveBackwardAndModifySelection(_:))
             ) else {
                 restoreInlineTranslationCaret(client: client)
+                return false
+            }
+            selectedSource.insert(character, at: selectedSource.startIndex)
+            let selectedLength = selectedSource.utf16.count
+            let expectedRange = NSRange(
+                location: NSMaxRange(replacementRange) - selectedLength,
+                length: selectedLength
+            )
+            guard
+                client.selectedRange() == expectedRange,
+                client.attributedSubstring(from: expectedRange)?.string
+                    == selectedSource
+            else {
+                // A remote editor can accept the command while publishing its
+                // old selection range. Stop after the first stale step and
+                // ask it to collapse any asynchronous selection before the
+                // permission-gated fallback runs.
+                _ = AIIMEPerformTextInputCommand(
+                    client,
+                    #selector(NSResponder.moveForward(_:))
+                )
                 return false
             }
         }
@@ -4783,6 +5361,22 @@ final class InputSession: NSObject, @unchecked Sendable {
         hideWindow: Bool
     ) {
         inlineTranslationTask?.cancel()
+        if let token = inlineTranslationKeyboardSelectionToken,
+            let request = inlineTranslationKeyboardSelectionRequest
+        {
+            let coordinator = InlineTranslationSyntheticKeyCoordinator.shared
+            let selectedSomething = coordinator.consumedCount(for: token) > 0
+            coordinator.end(token)
+            if selectedSomething,
+                InlineTranslationAccessibilityBridge
+                    .keyboardSelectionTargetIsStillFrontmost(request)
+            {
+                InlineTranslationAccessibilityBridge
+                    .restoreCaretAfterKeyboardSelection(request)
+            }
+            inlineTranslationKeyboardSelectionToken = nil
+            inlineTranslationKeyboardSelectionRequest = nil
+        }
         if restoreSource,
             inlineTranslationAnimationHasMarkedText,
             let client
@@ -4807,6 +5401,11 @@ final class InputSession: NSObject, @unchecked Sendable {
     private func clearInlineTranslationState() {
         inlineTranslationTask?.cancel()
         inlineTranslationTask = nil
+        if let token = inlineTranslationKeyboardSelectionToken {
+            InlineTranslationSyntheticKeyCoordinator.shared.end(token)
+        }
+        inlineTranslationKeyboardSelectionToken = nil
+        inlineTranslationKeyboardSelectionRequest = nil
         inlineTranslationRequestIdentifier = nil
         inlineTranslationClient = nil
         inlineTranslationReplacementRange = nil
@@ -4883,7 +5482,7 @@ final class InputSession: NSObject, @unchecked Sendable {
         let configuration = AIServiceConfiguration(
             endpoint: preferences.endpoint,
             model: preferences.resolvedTranslationModel,
-            apiKey: try AIIMEKeychain.readAPIKey(),
+            apiKey: try preferences.requestAPIKey(),
             requiresAPIKey: preferences.provider.requiresAPIKey,
             provider: preferences.provider
         )
@@ -4910,6 +5509,21 @@ final class InputSession: NSObject, @unchecked Sendable {
         }
     }
 
+    private static func remoteTranslationConfigurationWhenReady(
+        preferences: AIPreferencesSnapshot
+    ) async throws -> AIServiceConfiguration {
+        let configuration = AIServiceConfiguration(
+            endpoint: preferences.endpoint,
+            model: preferences.resolvedTranslationModel,
+            apiKey: try await preferences.requestAPIKeyWhenReady(),
+            requiresAPIKey: preferences.provider.requiresAPIKey,
+            provider: preferences.provider
+        )
+        try Task.checkCancellation()
+        try configuration.validate()
+        return configuration
+    }
+
     private func startTranslationInputRequest(
         source: String,
         client: any IMKTextInput,
@@ -4919,12 +5533,13 @@ final class InputSession: NSObject, @unchecked Sendable {
         let useSystemTranslation = preferences.systemTranslationEnabled
             && SystemTranslationService.isAvailable
 
-        let remoteConfiguration = try? remoteTranslationConfiguration(
-            preferences: preferences,
+        let useRemote = AITranslationNetworkPolicy.allowsRemoteRequest(
+            aiAllowed: preferences.allowed,
+            automaticEnrichmentEnabled: preferences.automaticTranslationNetworkEnabled,
             purpose: .userInitiated
         )
 
-        guard useSystemTranslation || remoteConfiguration != nil else {
+        guard useSystemTranslation || useRemote else {
             return
         }
 
@@ -4953,15 +5568,15 @@ final class InputSession: NSObject, @unchecked Sendable {
                             )
                         }
                     }
-                    if let remoteConfiguration {
+                    if useRemote {
                         group.addTask { [weak self] in
-                            let service = OpenAICompatibleClient(
-                                configuration: remoteConfiguration,
-                                timeout: 12
-                            )
                             let messages = AIStreamingTranslationGenerator
                                 .messages(text: source)
                             do {
+                                let configuration = try await Self.remoteTranslationConfigurationWhenReady(
+                                    preferences: preferences
+                                )
+                                let service = OpenAICompatibleClient(configuration: configuration, timeout: 12)
                                 let response: String
                                 do {
                                     response = try await service.stream(
@@ -5283,6 +5898,15 @@ final class InputSession: NSObject, @unchecked Sendable {
         if tripleSpaceGesture.pendingCount > 0 {
             flushPendingSpaces(client: client)
         }
+        if
+            !multilingualRawComposition.isEmpty,
+            let candidate = MultilingualInputComposer.candidates(
+                for: multilingualRawComposition,
+                language: activeInputLanguage
+            ).first?.text
+        {
+            commitMultilingualCandidate(candidate, client: client)
+        }
         if translationInputMode.isEnabled, !translationInputSource.isEmpty {
             commitTranslationInput(useSource: false, client: client)
         }
@@ -5333,6 +5957,7 @@ final class InputSession: NSObject, @unchecked Sendable {
         currentLocalHighlightedIndex = 0
         currentDisplayCandidates = []
         currentDisplayHighlightedIndex = 0
+        multilingualRawComposition = ""
         resetEnglishCompositionState()
         let candidateWindow = candidateWindow
         MainActor.assumeIsolated {

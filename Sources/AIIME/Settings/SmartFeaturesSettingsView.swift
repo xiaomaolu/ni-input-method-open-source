@@ -25,7 +25,7 @@ struct SmartFeaturesSettingsView: View {
     var body: some View {
         SettingsPage(
             title: "智能识别",
-            subtitle: "本地候选固定第 1 位，AI 正常时固定第 2 位，智能动作显示在第 3 位。"
+            subtitle: "在第 3 位候选中提供地址与行情。"
         ) {
             Form {
                 Section("当前位置") {
@@ -62,9 +62,9 @@ struct SmartFeaturesSettingsView: View {
                             .foregroundStyle(.secondary)
                             .textSelection(.enabled)
                     }
-                    Text("只有点选候选或按下测试按钮时才会请求定位；坐标不会写入日志、词库或发送给 AI。地址结果仅在内存中缓存 5 分钟。")
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
+                    SettingsHelp("定位与隐私") {
+                        Text("只有点选候选或测试按钮时才请求定位；坐标不写入日志、词库或发送给 AI。结果仅在内存中缓存 5 分钟。")
+                    }
                 }
 
                 Section("股票与数字货币") {
@@ -125,21 +125,19 @@ struct SmartFeaturesSettingsView: View {
                             .foregroundStyle(.secondary)
                     }
                     .disabled(!marketCandidateEnabled || !liveQuotesEnabled)
-                    Text("数字货币使用无需 Key 的 CoinGecko；美股可使用你自己的 Twelve Data Key。Key 只存入 macOS 钥匙串，不会进入偏好文件、源码或 DMG；其他用户需要填写自己的 Key。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Text("候选只展示行情信息；正常点选仍输入证券代码。价格会显示更新时间或“延迟”，仅供参考。")
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
+                    SettingsHelp("行情来源与说明") {
+                        Text("数字货币使用 CoinGecko，美股使用你自己的 Twelve Data Key。Key 只保存在本机钥匙串。")
+                        Text("点选仍输入证券代码；价格显示更新时间或‘延迟’，仅供参考。")
+                    }
                 }
 
                 Section("候选顺序") {
                     LabeledContent("第 1 位", value: "本地算法与个人词库")
                     LabeledContent("第 2 位", value: "AI 候选（启用且有结果时）")
                     LabeledContent("第 3 位", value: "智能识别动作")
-                    Text("智能动作优先保持第 3 位。AI 没有有效结果时，第 2 位继续显示普通本地候选，不会留下空白；候选总数不足 3 个时才会自然前移。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    SettingsHelp("排序说明") {
+                        Text("AI 无有效结果时，第 2 位保留普通候选；候选不足 3 个时，智能动作自然前移。")
+                    }
                 }
             }
             .formStyle(.grouped)

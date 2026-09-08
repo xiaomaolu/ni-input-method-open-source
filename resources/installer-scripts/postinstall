@@ -4,9 +4,6 @@ APP="/Library/Input Methods/AIIME.app"
 AIIME_EXECUTABLE="$APP/Contents/MacOS/AIIME"
 BUNDLE_IDENTIFIER="com.bluuemp.inputmethod.aiime"
 LOG_FILE="/Library/Logs/NiInputMethodInstall.log"
-REGISTRATION_AGENT="/Library/LaunchAgents/com.bluuemp.inputmethod.aiime.registration.plist"
-REGISTRATION_AGENT_LABEL="com.bluuemp.inputmethod.aiime.registration"
-LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 console_user=$(/usr/bin/stat -f '%Su' /dev/console 2>/dev/null || true)
 console_uid=$(/usr/bin/id -u "$console_user" 2>/dev/null || true)
 
@@ -16,6 +13,12 @@ exec >>"$LOG_FILE" 2>&1
 echo ""
 echo "[$(/bin/date -u '+%Y-%m-%dT%H:%M:%SZ')] postinstall started"
 echo "console_user=$console_user console_uid=$console_uid machine=$(/usr/bin/uname -m)"
+echo "installation_policy=preserve_existing_registration"
+# This script runs before Installer's final bundle registration. TIS flags
+# cannot establish that the user's menu or a real editor is already working.
+echo "check_scope=payload_and_tis_registration"
+echo "menu_switch_validation=not_performed"
+echo "physical_keyboard_validation=not_performed"
 
 [ -x "$AIIME_EXECUTABLE" ] || {
     echo "Missing executable: $AIIME_EXECUTABLE"
@@ -40,28 +43,22 @@ installed_identifier=$(/usr/libexec/PlistBuddy \
     exit 1
 }
 
-# TISRegisterInputSource is explicitly intended for installers publishing a
-# bundle in /Library/Input Methods. Do this once in the installer/root context
-# so the bundle is discoverable to all users, even when nobody is logged in.
-"$LSREGISTER" -f "$APP" || {
-    echo "System LaunchServices registration failed."
-    exit 1
-}
-"$AIIME_EXECUTABLE" --register-input-source-bundle || {
-    echo "System Text Input Source registration failed."
-    exit 1
-}
+# PackageKit registers this bundle after postinstall returns. Do not race it
+# with forced root/per-user LS registration or launch the IME against a record
+# which Installer is about to update again.
+echo "bundle_registration_owner=packagekit"
+echo "launch_status=deferred_to_system_input_selection"
 
 case "$console_uid" in
     ''|*[!0-9]*)
-        echo "No logged-in GUI user; system registration completed."
-        echo "The LaunchAgent will finish per-user discovery at next login."
+        echo "No logged-in GUI user; payload installed."
+        echo "Next login will attempt discovery only; add Ni in Keyboard settings to enable it."
         exit 0
         ;;
 esac
 [ "$console_uid" -ge 501 ] || {
-    echo "No regular GUI user; system registration completed."
-    echo "The LaunchAgent will finish per-user discovery at next login."
+    echo "No regular GUI user; payload installed."
+    echo "Next login will attempt discovery only; add Ni in Keyboard settings to enable it."
     exit 0
 }
 
@@ -79,121 +76,23 @@ run_as_console_user() {
         "$@"
 }
 
-refresh_text_input_services() {
-    /bin/launchctl kickstart -k \
-        "gui/$console_uid/com.apple.imklaunchagent" >/dev/null 2>&1 || true
-    /bin/launchctl kickstart -k \
-        "gui/$console_uid/com.apple.TextInputMenuAgent" >/dev/null 2>&1 || true
-}
-
-registered_aiime_paths() {
-    run_as_console_user "$LSREGISTER" -dump 2>/dev/null | /usr/bin/awk \
-        -v target_identifier="$BUNDLE_IDENTIFIER" '
-        /^path:[[:space:]]+/ {
-            path = $0
-            sub(/^path:[[:space:]]+/, "", path)
-            sub(/[[:space:]]+\(0x[[:xdigit:]]+\)$/, "", path)
-        }
-        /^identifier:[[:space:]]+/ {
-            identifier = $0
-            sub(/^identifier:[[:space:]]+/, "", identifier)
-            if (identifier == target_identifier && path ~ /^\//) {
-                print path
-            }
-        }
-    '
-}
-
-# Installer, package inspectors, and old development builds can leave several
-# LaunchServices records with the same identifier. IMK may then select a
-# launch-disabled temporary or Trash copy instead of the installed bundle.
-# Remove every noncanonical record before publishing the installed one.
-registered_aiime_paths | while IFS= read -r registered_path; do
-    [ "$registered_path" = "$APP" ] && continue
-    run_as_console_user "$LSREGISTER" -u "$registered_path" \
-        >/dev/null 2>&1 || true
-done
-
-# Ensure the next input session cannot keep using an older mapped executable.
-/usr/bin/pkill -x AIIME >/dev/null 2>&1 || true
-
-# Force-publish the canonical bundle without first removing its existing TIS
-# record. This preserves enabled state on upgrades and avoids a discovery race.
-run_as_console_user "$LSREGISTER" -f "$APP" || {
-    echo "LaunchServices registration failed."
-    exit 1
-}
-
-# Register from a real Aqua LaunchAgent owned by the logged-in user. Installer
-# scripts run as root; merely changing uid is not equivalent to a persistent
-# GUI user session on every supported macOS release. Do not restart text-input
-# agents on the normal path: that can interrupt every open editor. The retry
-# loops below refresh them only when registration verification actually fails.
-/bin/launchctl bootout \
-    "gui/$console_uid/$REGISTRATION_AGENT_LABEL" >/dev/null 2>&1 || true
-if [ -f "$REGISTRATION_AGENT" ]; then
-    /bin/launchctl bootstrap \
-        "gui/$console_uid" "$REGISTRATION_AGENT" >/dev/null 2>&1 || true
-    /bin/launchctl kickstart -k \
-        "gui/$console_uid/$REGISTRATION_AGENT_LABEL" >/dev/null 2>&1 || true
+# Existing complete records are preserved without TIS register/enable writes.
+# Only missing/incomplete records may need bounded discovery. Explicit repair
+# is separate; an enabled flag is not evidence that the menu is already usable.
+if ! run_as_console_user "$AIIME_EXECUTABLE" --reconcile-installed-input-source; then
+    echo "activation_status=needs_attention"
+    echo "Payload installed, but input source setup did not complete."
+    echo "Enable Ni in System Settings > Keyboard > Input Sources."
+    echo "The login helper only attempts discovery; it will not enable a disabled source."
+    exit 0
 fi
 
-registered=false
-attempt=1
-while [ "$attempt" -le 3 ]; do
-    echo "Input source registration attempt $attempt"
-    if run_as_console_user "$AIIME_EXECUTABLE" \
-        --diagnose-input-source-registration
-    then
-        registered=true
-        break
-    fi
-    run_as_console_user "$AIIME_EXECUTABLE" \
-        --ensure-input-source-registration >/dev/null 2>&1 || true
-    run_as_console_user "$LSREGISTER" -f "$APP" >/dev/null 2>&1 || true
-    refresh_text_input_services
-    /bin/sleep 1
-    attempt=$((attempt + 1))
-done
+# Engine and synthetic input-session tests belong to build/package validation.
+# In particular, --diagnose-session creates AppKit panels and temporarily
+# changes standard user preferences. Never run it in the recipient's session.
 
-[ "$registered" = true ] || {
-    echo "Input source was not visible after three attempts."
-    exit 1
-}
-
-# A mode-based input method has two TIS objects. Apple requires the invisible
-# parent input method to be enabled before its selectable child mode. The app's
-# command performs that ordering; verify both objects afterwards so Installer
-# can never report a false success when the source is still unavailable.
-enabled=false
-attempt=1
-while [ "$attempt" -le 3 ]; do
-    echo "Input source enablement attempt $attempt"
-    if run_as_console_user "$AIIME_EXECUTABLE" --enable-input-source \
-        && run_as_console_user "$AIIME_EXECUTABLE" --diagnose-input-source
-    then
-        enabled=true
-        break
-    fi
-    refresh_text_input_services
-    /bin/sleep 1
-    attempt=$((attempt + 1))
-done
-
-[ "$enabled" = true ] || {
-    echo "Input source registration succeeded, but parent/child enablement failed."
-    echo "Installer will not report this installation as successful."
-    exit 1
-}
-
-run_as_console_user "$AIIME_EXECUTABLE" --diagnose-engine || exit 1
-run_as_console_user "$AIIME_EXECUTABLE" --diagnose-session || exit 1
-
-# Start the canonical bundle so the IMK endpoint is already available when the
-# user manually switches to Ni输入法. Successful TIS registration already posts
-# the source-change notification, so no session-wide agent restart is needed.
-run_as_console_user /usr/bin/open -g -j "$APP" >/dev/null 2>&1 || true
-
-echo "Input source registration completed successfully."
+# Let macOS launch the IMK endpoint when the user selects Ni after installation.
+echo "Registration policy applied; system input selection will launch Ni after installation."
+echo "Menu and typing validation is still required."
 
 exit 0

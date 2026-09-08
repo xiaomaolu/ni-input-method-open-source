@@ -10,6 +10,7 @@ enum CandidateDisplayBadge: Equatable {
 struct CandidateDisplayItem: Equatable {
     let text: String
     let comment: String?
+    let fullTranslation: String?
     let badge: CandidateDisplayBadge?
     let allowsTranslationAction: Bool
 
@@ -17,10 +18,12 @@ struct CandidateDisplayItem: Equatable {
         text: String,
         comment: String? = nil,
         badge: CandidateDisplayBadge? = nil,
-        allowsTranslationAction: Bool = true
+        allowsTranslationAction: Bool = true,
+        fullTranslation: String? = nil
     ) {
         self.text = text
         self.comment = comment
+        self.fullTranslation = fullTranslation ?? comment
         self.badge = badge
         self.allowsTranslationAction = allowsTranslationAction
     }
@@ -46,9 +49,12 @@ final class CandidateWindowController {
         let glassSurfaceView: NSView?
     }
 
-    private static let sharedSurface = makePanelSurface()
+    private static var sharedSurface = makePanelSurface()
+    private static var sharedSurfaceGeneration = 1
     private static var activeOwnerIdentifier: UUID?
     private static var lastPresentationWasSuccessful: Bool?
+    private static var lastRecoveryUptime = -Double.infinity
+    private static let recoveryCooldown: TimeInterval = 2
 
     private let ownerIdentifier = UUID()
 
@@ -125,7 +131,8 @@ final class CandidateWindowController {
         showNumbersOverride: Bool? = nil,
         actionHint: String? = nil,
         candidateAction: ((Int) -> Void)? = nil,
-        translationAction: ((Int, String) -> Void)? = nil
+        translationAction: ((Int, String) -> Void)? = nil,
+        interactionBegan: (() -> Void)? = nil
     ) {
         show(
             preedit: preedit,
@@ -135,7 +142,8 @@ final class CandidateWindowController {
             showNumbersOverride: showNumbersOverride,
             actionHint: actionHint,
             candidateAction: candidateAction,
-            translationAction: translationAction
+            translationAction: translationAction,
+            interactionBegan: interactionBegan
         )
     }
 
@@ -147,7 +155,8 @@ final class CandidateWindowController {
         showNumbersOverride: Bool? = nil,
         actionHint: String? = nil,
         candidateAction: ((Int) -> Void)? = nil,
-        translationAction: ((Int, String) -> Void)? = nil
+        translationAction: ((Int, String) -> Void)? = nil,
+        interactionBegan: (() -> Void)? = nil
     ) {
         guard !preedit.isEmpty, !items.isEmpty else {
             hide()
@@ -155,8 +164,109 @@ final class CandidateWindowController {
         }
 
         Self.activeOwnerIdentifier = ownerIdentifier
+        candidateView.onBeginInteraction = interactionBegan
 
         let settings = AIIMEPreferences.candidateSnapshot
+        let firstPresentation = renderAndPresent(
+            preedit: preedit,
+            items: items,
+            highlightedIndex: highlightedIndex,
+            caretRect: caretRect,
+            settings: settings,
+            showNumbersOverride: showNumbersOverride,
+            actionHint: actionHint,
+            candidateAction: candidateAction,
+            translationAction: translationAction
+        )
+
+        var origin = firstPresentation.origin
+        var succeeded = firstPresentation.succeeded
+        // Application-level hiding is not a damaged panel. If unhide is still
+        // pending, keep the existing surface. Also bound retries when the
+        // WindowServer is temporarily unavailable instead of rebuilding on
+        // every candidate refresh.
+        let now = ProcessInfo.processInfo.systemUptime
+        if !succeeded, !NSApp.isHidden,
+            now - Self.lastRecoveryUptime >= Self.recoveryCooldown
+        {
+            Self.lastRecoveryUptime = now
+            let failedWindowNumber = panel.windowNumber
+            let failedVisibleState = panel.isVisible
+            Self.logger.notice(
+                "Candidate panel did not surface; rebuilding shared surface generation=\(Self.sharedSurfaceGeneration) visible=\(failedVisibleState) window=\(failedWindowNumber)"
+            )
+            Self.rebuildSharedSurface(reason: "presentation-failed")
+            candidateView.onBeginInteraction = interactionBegan
+            let retry = renderAndPresent(
+                preedit: preedit,
+                items: items,
+                highlightedIndex: highlightedIndex,
+                caretRect: caretRect,
+                settings: settings,
+                showNumbersOverride: showNumbersOverride,
+                actionHint: actionHint,
+                candidateAction: candidateAction,
+                translationAction: translationAction
+            )
+            origin = retry.origin
+            succeeded = retry.succeeded
+        }
+
+        if succeeded {
+            inputSourceTrace.recordOnce(.firstCandidateVisible)
+            Self.lastRecoveryUptime = -Double.infinity
+            if Self.lastPresentationWasSuccessful != true {
+                Self.logger.notice(
+                    "Candidate panel presentation ready visible=true window=\(self.panel.windowNumber) generation=\(Self.sharedSurfaceGeneration) mainThread=\(Thread.isMainThread)"
+                )
+            }
+        } else if Self.lastPresentationWasSuccessful != false {
+            inputSourceTrace.recordOnce(.firstCandidateFailure)
+            Self.logger.error(
+                "Candidate panel presentation failed after recovery visible=\(self.panel.isVisible) window=\(self.panel.windowNumber) generation=\(Self.sharedSurfaceGeneration) mainThread=\(Thread.isMainThread) appRunning=\(NSApp.isRunning) activationPolicy=\(NSApp.activationPolicy().rawValue) hidden=\(NSApp.isHidden)"
+            )
+        }
+        Self.lastPresentationWasSuccessful = succeeded
+
+        let visible = panel.isVisible
+        let windowNumber = panel.windowNumber
+        let alpha = panel.alphaValue
+        Self.logger.debug(
+            "Showing candidates preeditLength=\(preedit.utf16.count) count=\(items.count) x=\(origin.x) y=\(origin.y) visible=\(visible) window=\(windowNumber) alpha=\(alpha)"
+        )
+    }
+
+    /// Prefer the same nonactivating order-front path used by mature macOS
+    /// input methods. Some host processes leave AppKit reporting isVisible even
+    /// though WindowServer dropped the transient surface, so always reassert
+    /// the nonactivating panel with orderFrontRegardless as well.
+    private func orderFrontWithCompatibilityFallback() -> Bool {
+        // An older installer or LaunchServices can launch the entire IME
+        // hidden. Ordering a panel alone cannot override that state. Unhide
+        // only when real candidate content needs presenting; never activate
+        // the IME or steal the host editor's key window to recover it.
+        if NSApp.isHidden {
+            NSApp.unhideWithoutActivation()
+            Self.logger.notice(
+                "Candidate presentation requested application unhide hidden=\(NSApp.isHidden) active=\(NSApp.isActive)"
+            )
+        }
+        panel.orderFront(nil)
+        panel.orderFrontRegardless()
+        return panel.isVisible && panel.windowNumber > 0
+    }
+
+    private func renderAndPresent(
+        preedit: String,
+        items: [CandidateDisplayItem],
+        highlightedIndex: Int,
+        caretRect: NSRect,
+        settings: CandidatePreferencesSnapshot,
+        showNumbersOverride: Bool?,
+        actionHint: String?,
+        candidateAction: ((Int) -> Void)?,
+        translationAction: ((Int, String) -> Void)?
+    ) -> (origin: NSPoint, succeeded: Bool) {
         switch settings.appearance {
         case .system:
             panel.appearance = nil
@@ -184,39 +294,22 @@ final class CandidateWindowController {
             NSRect(origin: origin, size: contentSize),
             display: true
         )
-        orderFrontWithCompatibilityFallback()
-        let visible = panel.isVisible
-        let windowNumber = panel.windowNumber
-        let alpha = panel.alphaValue
-        Self.logger.debug(
-            "Showing candidates preeditLength=\(preedit.utf16.count) count=\(items.count) x=\(origin.x) y=\(origin.y) visible=\(visible) window=\(windowNumber) alpha=\(alpha)"
-        )
+        return (origin, orderFrontWithCompatibilityFallback())
     }
 
-    /// Prefer the same nonactivating order-front path used by mature macOS
-    /// input methods. orderFrontRegardless remains a narrow fallback for hosts
-    /// that suppress ordinary ordering while the input method is inactive.
-    private func orderFrontWithCompatibilityFallback() {
-        panel.orderFront(nil)
-        if !panel.isVisible || panel.windowNumber < 0 {
-            panel.orderFrontRegardless()
-        }
-        let succeeded = panel.isVisible && panel.windowNumber > 0
-        guard succeeded else {
-            if Self.lastPresentationWasSuccessful != false {
-                Self.logger.error(
-                    "Candidate panel presentation failed visible=\(self.panel.isVisible) window=\(self.panel.windowNumber) mainThread=\(Thread.isMainThread) appRunning=\(NSApp.isRunning) activationPolicy=\(NSApp.activationPolicy().rawValue)"
-                )
-            }
-            Self.lastPresentationWasSuccessful = false
-            return
-        }
-        if Self.lastPresentationWasSuccessful != true {
-            Self.logger.notice(
-                "Candidate panel presentation ready visible=true window=\(self.panel.windowNumber) mainThread=\(Thread.isMainThread)"
-            )
-        }
-        Self.lastPresentationWasSuccessful = true
+    private static func rebuildSharedSurface(reason: String) {
+        let staleSurface = sharedSurface
+        staleSurface.candidateView.onCommitCandidate = nil
+        staleSurface.candidateView.onCommitTranslation = nil
+        staleSurface.candidateView.onBeginInteraction = nil
+        staleSurface.candidateView.clearHover()
+        staleSurface.panel.orderOut(nil)
+        sharedSurface = makePanelSurface()
+        sharedSurfaceGeneration += 1
+        lastPresentationWasSuccessful = nil
+        logger.notice(
+            "Candidate shared surface rebuilt reason=\(reason, privacy: .public) generation=\(sharedSurfaceGeneration) window=\(sharedSurface.panel.windowNumber)"
+        )
     }
 
     func hide() {
@@ -227,6 +320,7 @@ final class CandidateWindowController {
         let windowNumber = panel.windowNumber
         candidateView.onCommitCandidate = nil
         candidateView.onCommitTranslation = nil
+        candidateView.onBeginInteraction = nil
         candidateView.clearHover()
         panel.orderOut(nil)
         Self.activeOwnerIdentifier = nil
@@ -533,10 +627,24 @@ final class CandidateWindowController {
             .diagnosticContextMenuTitles(at: 0)
         let inserted = controller.candidateView
             .diagnosticInsertTranslationFromContextMenu(at: 0)
-        return titles == ["插入译文", "播放译文发音"]
+        let basic = titles == ["插入译文", "播放译文发音"]
             && inserted
             && committed?.0 == 0
             && committed?.1 == "replace with a new one"
+        let full = "Please send the revised document to my colleague tomorrow morning, and include all the attachments we discussed yesterday."
+        for layout in [CandidateLayout.horizontal, .vertical] {
+            _ = controller.candidateView.update(preedit: "ce shi", items: [
+                CandidateDisplayItem(text: "测试整句", comment: full, badge: .ni),
+                CandidateDisplayItem(text: "BTC", comment: "$100,000", badge: .smart, allowsTranslationAction: false)
+            ], highlightedIndex: 0, settings: CandidatePreferencesSnapshot(
+                count: 5, fontSize: 16, layout: layout, appearance: .system,
+                showPreedit: true, showNumbers: true, panelOpacity: 0.92,
+                previousPageKey: "-", nextPageKey: "="))
+            guard controller.candidateView.diagnosticCommitTranslation(at: 0), committed?.1 == full,
+                  controller.candidateView.diagnosticInsertTranslationFromContextMenu(at: 0), committed?.1 == full,
+                  !controller.candidateView.diagnosticCanCommitTranslation(at: 1) else { return false }
+        }
+        return basic
     }
 
     static var visibilityFallbackPassesDiagnostics: Bool {
@@ -545,6 +653,24 @@ final class CandidateWindowController {
             && !controller.panel.ignoresMouseEvents
             && controller.panel.becomesKeyOnlyIfNeeded
             && controller.panel.styleMask.contains(.nonactivatingPanel)
+    }
+
+    static var sharedSurfaceRecoveryPassesDiagnostics: Bool {
+        let oldPanel = sharedSurface.panel
+        let oldGeneration = sharedSurfaceGeneration
+        rebuildSharedSurface(reason: "diagnostic")
+        return sharedSurface.panel !== oldPanel
+            && sharedSurfaceGeneration == oldGeneration + 1
+            && sharedSurface.panel.windowNumber > 0
+            && sharedSurface.panel.isReleasedWhenClosed == false
+            && sharedSurface.panel.styleMask.contains(.nonactivatingPanel)
+    }
+
+    /// For the opt-in LaunchServices cold-start regression only. This reads
+    /// the same process-owned surface used by real input sessions.
+    static var startupDiagnosticState: (visible: Bool, window: Int, generation: Int, key: Bool) {
+        (sharedSurface.panel.isVisible, sharedSurface.panel.windowNumber,
+         sharedSurfaceGeneration, sharedSurface.panel.isKeyWindow)
     }
 
     private static func renderedBorderDiagnosticData(
@@ -587,7 +713,7 @@ final class CandidateWindowController {
         )
     }
 
-    static func renderDiagnosticPreview(to url: URL) throws {
+    static func renderDiagnosticPreview(to url: URL, longTranslation: Bool = false) throws {
         let view = CandidateContentView()
         let size = view.update(
             preedit: "ce shi",
@@ -597,8 +723,8 @@ final class CandidateWindowController {
                     comment: "test · examination · trial"
                 ),
                 CandidateDisplayItem(
-                    text: "测试一下",
-                    comment: "give it a try",
+                    text: longTranslation ? "明天请把文件发给同事" : "测试一下",
+                    comment: longTranslation ? "Please send the document to my colleague tomorrow morning, and include all the revised attachments." : "give it a try",
                     badge: .ni
                 ),
                 CandidateDisplayItem(
@@ -618,7 +744,7 @@ final class CandidateWindowController {
             settings: CandidatePreferencesSnapshot(
                 count: 5,
                 fontSize: 24,
-                layout: .horizontal,
+                layout: longTranslation ? .vertical : .horizontal,
                 appearance: .system,
                 showPreedit: true,
                 showNumbers: true,
@@ -707,11 +833,12 @@ private final class CandidateContentView: NSView {
     private var showNumbers = true
     var onCommitCandidate: ((Int) -> Void)?
     var onCommitTranslation: ((Int, String) -> Void)?
+    var onBeginInteraction: (() -> Void)?
     var usesLiquidGlass = false
     private var settings = CandidatePreferencesSnapshot(
         count: 5,
         fontSize: 16,
-        layout: .horizontal,
+        layout: .vertical,
         appearance: .system,
         showPreedit: true,
         showNumbers: true,
@@ -781,6 +908,7 @@ private final class CandidateContentView: NSView {
         }
         guard candidateIndex != hoveredCandidateIndex else { return }
         hoveredCandidateIndex = candidateIndex
+        if candidateIndex != nil { onBeginInteraction?() }
         needsDisplay = true
     }
 
@@ -810,6 +938,7 @@ private final class CandidateContentView: NSView {
             return
         }
         hoveredCandidateIndex = index
+        onBeginInteraction?()
         needsDisplay = true
         let menu = contextMenu(for: index)
         NSMenu.popUpContextMenu(menu, with: event, for: self)
@@ -846,6 +975,10 @@ private final class CandidateContentView: NSView {
         actionableTranslation(
             for: CandidateDisplayItem(text: "diagnostic", comment: value)
         ) != nil
+    }
+
+    func diagnosticCanCommitTranslation(at index: Int) -> Bool {
+        items.indices.contains(index) && actionableTranslation(for: items[index]) != nil
     }
 
     func diagnosticContextMenuTitles(at index: Int) -> [String] {
@@ -915,8 +1048,19 @@ private final class CandidateContentView: NSView {
         showNumbersOverride: Bool? = nil,
         actionHint: String? = nil
     ) -> NSSize {
+        if self.preedit != preedit {
+            hoveredCandidateIndex = nil
+            contextMenuCandidateIndex = nil
+            contextMenuTranslation = nil
+        }
         self.preedit = preedit
         self.settings = settings
+        if let index = contextMenuCandidateIndex,
+           !items.indices.contains(index) || !self.items.indices.contains(index)
+                || items[index].text != self.items[index].text {
+            contextMenuCandidateIndex = nil
+            contextMenuTranslation = nil
+        }
         let translationCharacterLimit: Int
         if settings.layout == .horizontal {
             switch items.count {
@@ -944,7 +1088,9 @@ private final class CandidateContentView: NSView {
                         with: "\n"
                     )
                     : compactComment,
-                badge: item.badge
+                badge: item.badge,
+                allowsTranslationAction: item.allowsTranslationAction,
+                fullTranslation: item.fullTranslation
             )
         }
         if let hoveredCandidateIndex,
@@ -1077,6 +1223,12 @@ private final class CandidateContentView: NSView {
             height: candidateBottom + verticalPadding
         )
         frame = NSRect(origin: .zero, size: size)
+        removeAllToolTips()
+        for index in candidateFrames.indices {
+            if let translation = actionableTranslation(for: self.items[index]) {
+                addToolTip(candidateFrames[index], owner: translation as NSString, userData: nil)
+            }
+        }
         window?.invalidateCursorRects(for: self)
         needsDisplay = true
         return size
@@ -1231,6 +1383,7 @@ private final class CandidateContentView: NSView {
                         options: [
                             .usesLineFragmentOrigin,
                             .usesFontLeading,
+                            .truncatesLastVisibleLine,
                         ],
                         attributes: commentAttributes
                     )
@@ -1262,7 +1415,7 @@ private final class CandidateContentView: NSView {
         guard
             item.allowsTranslationAction,
             onCommitTranslation != nil,
-            let comment = item.comment
+            let comment = CandidateTranslationContent.complete(item.fullTranslation, source: item.text)
         else {
             return nil
         }

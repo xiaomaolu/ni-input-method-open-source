@@ -1,5 +1,6 @@
 import AppKit
 import AIIMEAI
+import AIIMELocalModels
 import AIIMEBridge
 import AIIMEDiagnostics
 import AIIMEInputControllerShim
@@ -13,14 +14,34 @@ let logger = Logger(
     category: "Lifecycle"
 )
 
+let inputSourceTrace = InputSourceTrace(
+    build: Bundle.main.object(forInfoDictionaryKey: "AIIMEBuildIdentifier") as? String ?? "unknown",
+    diagnostic: CommandLine.arguments.contains { $0.hasPrefix("--diagnose-") || $0.hasPrefix("--render-") },
+    canonicalInstallation: Bundle.main.bundleURL.standardizedFileURL.path == "/Library/Input Methods/AIIME.app"
+)
+private let registrationLogger = Logger(
+    subsystem: "com.bluuemp.inputmethod.aiime", category: "InputSourceRegistration"
+)
+
 private final class InputMethodApplicationDelegate: NSObject,
     NSApplicationDelegate
 {
     func applicationWillFinishLaunching(_ notification: Notification) {
+        inputSourceTrace.recordOnce(.applicationWillLaunch)
         MainActor.assumeIsolated {
             CandidateWindowController.prepareSharedPanel()
+            LocalModelCenter.shared.startIfNeeded()
         }
         logger.notice("Input method application will finish launching")
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        inputSourceTrace.recordOnce(.terminating)
+        MainActor.assumeIsolated { LocalModelCenter.shared.shutdown() }
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        inputSourceTrace.recordOnce(.applicationReady)
     }
 }
 
@@ -29,7 +50,6 @@ private final class InputMethodApplicationDelegate: NSObject,
 // server starts: an MRC Objective-C controller and a plain Swift session.
 _ = AIIMEInputControllerClass()
 _ = InputSession.self
-AIIMEPreferences.registerDefaults()
 
 private let inputMethodIdentifier =
     "com.bluuemp.inputmethod.aiime"
@@ -108,8 +128,18 @@ private func enableInputSource(_ identifier: String) -> OSStatus {
     guard let source = inputSource(withIdentifier: identifier) else {
         return OSStatus(fnfErr)
     }
-    let status = inputSourceStatus(identifier)
-    return status.enabled ? noErr : TISEnableInputSource(source)
+    // IsEnabled can remain true while the source is absent from the input
+    // menu (also documented by McBopomofo's macOS 12+ installer). It is an
+    // observation, not a reason to skip an explicit enable request.
+    // Reference: https://github.com/openvanilla/McBopomofo/blob/master/Source/Installer/AppDelegate.swift
+    // Automatic installation opt-out protection lives in
+    // InputSourceInstallation.reconcile; the login helper never calls here.
+    let wasEnabled = inputSourceStatus(identifier).enabled
+    let result = TISEnableInputSource(source)
+    let message = "enable_action=requested id=\(identifier) was_enabled=\(wasEnabled) status=\(result)"
+    print(message)
+    appendInputSourceRegistrationLog(message)
+    return result
 }
 
 private func enablePrimaryInputMode() -> OSStatus {
@@ -138,6 +168,12 @@ private func waitForInputMethodRegistration(
 }
 
 private func appendInputSourceRegistrationLog(_ message: String) {
+    // This function only receives registration status/IDs, never editor data.
+    let build = Bundle.main.object(forInfoDictionaryKey: "AIIMEBuildIdentifier") as? String ?? "unknown"
+    let pid = ProcessInfo.processInfo.processIdentifier
+    let runID = inputSourceTrace.runID
+    let context = InputSourceSessionContext.capture().logFields
+    registrationLogger.notice("run_id=\(runID, privacy: .public) pid=\(pid) build=\(build, privacy: .public) \(context, privacy: .public) \(message, privacy: .public)")
     let fileManager = FileManager.default
     guard let logsDirectory = fileManager.urls(
         for: .libraryDirectory,
@@ -149,7 +185,9 @@ private func appendInputSourceRegistrationLog(_ message: String) {
         "NiInputMethodRegistration.log"
     )
     let line = "\(ISO8601DateFormatter().string(from: Date())) "
+        + "pid=\(pid) run_id=\(runID) build=\(build) "
         + "uid=\(getuid()) os=\(ProcessInfo.processInfo.operatingSystemVersionString) "
+        + "\(context) "
         + "bundle=\(Bundle.main.bundleURL.path) \(message)\n"
     do {
         try fileManager.createDirectory(
@@ -195,10 +233,8 @@ private func makeDiagnosticUserDataDirectory(_ label: String) -> URL {
     return url
 }
 
-// Installer packages execute as root, which is the supported place to notify
-// Text Input Source Services about an input method installed for all users in
-// /Library/Input Methods. Per-user discovery and enabling still happen later
-// from the logged-in Aqua session.
+// Legacy explicit registration command, retained for existing tooling.
+// The package installer now uses the single per-user transaction below.
 if CommandLine.arguments.contains("--register-input-source-bundle") {
     let status = TISRegisterInputSource(Bundle.main.bundleURL as CFURL)
     guard status == noErr else {
@@ -206,6 +242,53 @@ if CommandLine.arguments.contains("--register-input-source-bundle") {
     }
     print("bundle_registered=\(Bundle.main.bundleURL.path)")
     exit(EXIT_SUCCESS)
+}
+
+// A synchronous installer-only transaction. Existing complete records are
+// preserved without registration/enablement writes; discovery is only for
+// missing records. PackageKit still owns the final application registration.
+if CommandLine.arguments.contains("--reconcile-installed-input-source") {
+    guard getuid() != 0,
+        Bundle.main.bundleURL.standardizedFileURL.path == "/Library/Input Methods/AIIME.app"
+    else {
+        reportFailure("Installation reconciliation requires the canonical app in the user's session")
+    }
+    print("check_scope=tis_registration_and_enablement")
+    print("menu_switch_validation=not_performed")
+    print("physical_keyboard_validation=not_performed")
+    let outcome = InputSourceInstallation.reconcile(
+        snapshot: {
+            let state = inputMethodRegistrationStatus()
+            appendInputSourceRegistrationLog(
+                "install_snapshot parent_found=\(state.parent.found) mode_found=\(state.mode.found) "
+                    + "parent_enabled=\(state.parent.enabled) mode_enabled=\(state.mode.enabled)"
+            )
+            return .init(
+                parentFound: state.parent.found, modeFound: state.mode.found,
+                parentEnabled: state.parent.enabled, modeEnabled: state.mode.enabled
+            )
+        },
+        register: {
+            let result = TISRegisterInputSource(Bundle.main.bundleURL as CFURL)
+            appendInputSourceRegistrationLog("install_register_status=\(result)")
+            guard result == noErr else { return false }
+            return waitForInputMethodRegistration().isComplete
+        },
+        enable: { enablePrimaryInputMode() == noErr },
+        waitBeforeRetry: { Thread.sleep(forTimeInterval: 0.5) }
+    )
+    appendInputSourceRegistrationLog("install_result=\(outcome.rawValue)")
+    print("input_source=\(outcome.rawValue)")
+    switch outcome {
+    case .registeredAndEnabled, .preservedEnabled:
+        exit(EXIT_SUCCESS)
+    case .preservedDisabled:
+        print("activation_status=manual_enable_required")
+        print("Existing inactive state preserved. Enable Ni in System Settings > Keyboard > Input Sources.")
+        exit(EXIT_SUCCESS)
+    case .registrationFailed, .enablementFailed:
+        reportFailure("Input source setup needs attention: \(outcome.rawValue)")
+    }
 }
 
 // A system LaunchAgent invokes this command in each real Aqua user session.
@@ -312,6 +395,9 @@ if CommandLine.arguments.contains("--enable-input-source") {
 }
 
 if CommandLine.arguments.contains("--diagnose-input-source") {
+    print("check_scope=tis_registration_and_enablement")
+    print("menu_switch_validation=not_performed")
+    print("physical_keyboard_validation=not_performed")
     let status = inputMethodRegistrationStatus()
     guard status.isComplete else {
         reportFailure(
@@ -330,7 +416,7 @@ if CommandLine.arguments.contains("--diagnose-input-source") {
             "Input source is registered but not enabled: \(primaryInputModeIdentifier)"
         )
     }
-    print("input_source=ready")
+    print("input_source=registered_and_enabled")
     print("enabled=\(primaryInputModeIdentifier)")
     exit(EXIT_SUCCESS)
 }
@@ -348,6 +434,10 @@ if CommandLine.arguments.contains("--diagnose-input-source-registration") {
     print("mode_enabled=\(status.mode.enabled)")
     exit(EXIT_SUCCESS)
 }
+
+// Registration-only commands above must not migrate application preferences.
+inputSourceTrace.recordOnce(.processStarted)
+AIIMEPreferences.registerDefaults()
 
 if CommandLine.arguments.contains("--diagnose-engine") {
     let sharedDataPath = Bundle.main.resourceURL?
@@ -415,8 +505,19 @@ if CommandLine.arguments.contains("--diagnose-session") {
     print("translation_interactions=inline_or_continuous")
     print("triple_space_toggle=ready")
     print("local_candidate_memory=ready")
+    print("multilingual_input=ja,ko,vi")
     print("commit=你好")
     try? FileManager.default.removeItem(at: diagnosticUserData)
+    exit(EXIT_SUCCESS)
+}
+
+if CommandLine.arguments.contains("--diagnose-candidate-startup") {
+    let application = NSApplication.shared
+    application.setActivationPolicy(.accessory)
+    let delegate = MainActor.assumeIsolated { CandidateStartupDiagnostic() }
+    application.delegate = delegate
+    application.run()
+    withExtendedLifetime(delegate) {}
     exit(EXIT_SUCCESS)
 }
 
@@ -437,7 +538,9 @@ if CommandLine.arguments.contains("--diagnose-candidate-window") {
             sharedSurfaceLifecycle: CandidateWindowController
                 .sharedSurfaceLifecyclePassesDiagnostics,
             visibilityFallback: CandidateWindowController
-                .visibilityFallbackPassesDiagnostics
+                .visibilityFallbackPassesDiagnostics,
+            sharedSurfaceRecovery: CandidateWindowController
+                .sharedSurfaceRecoveryPassesDiagnostics
         )
     }
     print("layout=\(diagnostics.layout)")
@@ -449,6 +552,7 @@ if CommandLine.arguments.contains("--diagnose-candidate-window") {
     print("panel_materialized=\(diagnostics.panelMaterialized)")
     print("shared_surface_lifecycle=\(diagnostics.sharedSurfaceLifecycle)")
     print("visibility_fallback=\(diagnostics.visibilityFallback)")
+    print("shared_surface_recovery=\(diagnostics.sharedSurfaceRecovery)")
     guard diagnostics.layout,
         diagnostics.surface,
         diagnostics.border,
@@ -457,7 +561,8 @@ if CommandLine.arguments.contains("--diagnose-candidate-window") {
         diagnostics.panelBootstrap,
         diagnostics.panelMaterialized,
         diagnostics.sharedSurfaceLifecycle,
-        diagnostics.visibilityFallback
+        diagnostics.visibilityFallback,
+        diagnostics.sharedSurfaceRecovery
     else {
         reportFailure("Candidate window diagnostic failed")
     }
@@ -481,6 +586,7 @@ if CommandLine.arguments.contains("--diagnose-settings") {
             ("candidate_panel_materialized", CandidateWindowController.materializedPanelPassesDiagnostics),
             ("candidate_shared_surface", CandidateWindowController.sharedSurfaceLifecyclePassesDiagnostics),
             ("candidate_fallback", CandidateWindowController.visibilityFallbackPassesDiagnostics),
+            ("candidate_surface_recovery", CandidateWindowController.sharedSurfaceRecoveryPassesDiagnostics),
             ("english_recognizer", EnglishWordRecognizer.diagnosticsPass),
             ("english_limit", EnglishInputPolicy.maximumCharacterCount == 48),
             ("memory_threshold", LocalCandidateMemoryStore.defaultPromotionThreshold == 2),
@@ -497,6 +603,12 @@ if CommandLine.arguments.contains("--diagnose-settings") {
                 "aiime_pinyin_precise",
                 "aiime_pinyin",
                 "aiime_pinyin_broad",
+            ])),
+            ("input_languages", Set(NiInputLanguage.allCases.map(\.rawValue)) == Set([
+                "zh-Hans",
+                "ja",
+                "ko",
+                "vi",
             ])),
         ]
     }
@@ -529,6 +641,7 @@ if CommandLine.arguments.contains("--diagnose-settings") {
     print("candidate_window_materialized=ready")
     print("candidate_window_process_surface=ready")
     print("candidate_window_visibility_fallback=ready")
+    print("candidate_window_surface_recovery=ready")
     if #available(macOS 26.0, *) {
         print("liquid_glass=ready")
     } else {
@@ -590,7 +703,8 @@ if let previewArgument = CommandLine.arguments.firstIndex(
     )
     do {
         try MainActor.assumeIsolated {
-            try CandidateWindowController.renderDiagnosticPreview(to: outputURL)
+            try CandidateWindowController.renderDiagnosticPreview(to: outputURL,
+                longTranslation: CommandLine.arguments.contains("--long-translation"))
         }
     } catch {
         reportFailure(
@@ -605,6 +719,7 @@ if CommandLine.arguments.contains("--show-settings") {
     let application = NSApplication.shared
     application.setActivationPolicy(.accessory)
     MainActor.assumeIsolated {
+        LocalModelCenter.shared.startIfNeeded()
         _ = SoftwareUpdateController.shared
         SettingsWindowController.shared.show()
     }
@@ -668,15 +783,18 @@ else {
 // InputMethodKit expects the server endpoint to exist before AppKit enters its
 // event loop. Keeping this local alive for the duration of run() also owns the
 // XPC endpoint for the complete lifetime of the input method process.
+inputSourceTrace.recordOnce(.serverStarting)
 guard let inputMethodServer = IMKServer(
     name: connectionName,
     bundleIdentifier: bundleIdentifier
 ) else {
+    inputSourceTrace.recordOnce(.serverFailed)
     logger.fault(
         "Failed to create input method server connection=\(connectionName, privacy: .public) bundle=\(bundleIdentifier, privacy: .public)"
     )
     exit(EXIT_FAILURE)
 }
+inputSourceTrace.recordOnce(.serverReady)
 let runtimeVersion = Bundle.main.object(
     forInfoDictionaryKey: "CFBundleShortVersionString"
 ) as? String ?? "unknown"

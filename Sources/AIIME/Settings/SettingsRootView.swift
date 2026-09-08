@@ -16,7 +16,7 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .candidates: "候选词"
-        case .pinyin: "拼音与词库"
+        case .pinyin: "语言与词库"
         case .personalLexicon: "个人词库"
         case .layout: "外观与排列"
         case .shortcuts: "快捷键"
@@ -44,12 +44,23 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
 }
 
 struct SettingsRootView: View {
-    @State private var selection: SettingsSection? = .candidates
+    @State private var selection: SettingsSection? = CommandLine.arguments.contains("--show-about")
+        ? .about : (CommandLine.arguments.contains("--show-local-models") ? .ai : .candidates)
 
     var body: some View {
         HStack(spacing: 0) {
             List(SettingsSection.allCases, selection: $selection) { section in
-                Label(section.title, systemImage: section.symbol)
+                Label {
+                    Text(section.title).font(.body)
+                } icon: {
+                    Image(systemName: section.symbol)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 18, height: 18)
+                        .frame(width: 24, height: 24)
+                        .accessibilityHidden(true)
+                }
+                    .padding(.vertical, 3)
                     .tag(section)
             }
             .listStyle(.sidebar)

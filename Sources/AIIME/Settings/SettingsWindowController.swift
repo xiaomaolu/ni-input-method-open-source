@@ -11,6 +11,12 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         category: "SettingsWindow"
     )
 
+    private static var windowTitle: String {
+        Bundle.main.bundleIdentifier == "com.bluuemp.ni.localmodels.preview"
+            ? "\(ProductBrand.settingsWindowTitle)（独立预览）"
+            : ProductBrand.settingsWindowTitle
+    }
+
     private init() {
         AIIMEPreferences.registerDefaults()
         let hostingController = NSHostingController(
@@ -22,7 +28,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             backing: .buffered,
             defer: false
         )
-        window.title = ProductBrand.settingsWindowTitle
+        window.title = Self.windowTitle
         window.titleVisibility = .visible
         window.titlebarAppearsTransparent = false
         window.titlebarSeparatorStyle = .line
@@ -74,7 +80,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     var isConfigured: Bool {
         guard let window else { return false }
         SettingsApplicationMenu.installIfNeeded()
-        return window.title == ProductBrand.settingsWindowTitle
+        return window.title == Self.windowTitle
             && window.contentViewController != nil
             && window.minSize.width >= 760
             && window.minSize.height >= 560

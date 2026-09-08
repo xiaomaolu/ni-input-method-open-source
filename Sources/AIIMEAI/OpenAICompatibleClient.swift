@@ -22,6 +22,10 @@ public struct AIServiceConfiguration: Sendable, Equatable {
         self.provider = provider
     }
 
+    public var apiStyle: AIServiceAPIStyle {
+        provider?.apiStyle ?? .openAIChatCompletions
+    }
+
     public func validatedEndpointURL() throws -> URL {
         let value = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
         guard
@@ -44,16 +48,61 @@ public struct AIServiceConfiguration: Sendable, Equatable {
             }
         }
 
+        if provider == .niLocal,
+           !(scheme == "http" && components.host == "127.0.0.1") {
+            throw AIClientError.invalidEndpoint
+        }
+
         var path = components.path
         while path.count > 1, path.hasSuffix("/") {
             path.removeLast()
         }
-        if path.isEmpty || path == "/" {
-            path = "/v1/chat/completions"
-        } else if path.hasSuffix("/v1") {
-            path += "/chat/completions"
+        switch apiStyle {
+        case .openAIChatCompletions:
+            if path.isEmpty || path == "/" {
+                path = "/v1/chat/completions"
+            } else if path.hasSuffix("/v1") {
+                path += "/chat/completions"
+            }
+        case .anthropicMessages:
+            if path.isEmpty || path == "/" {
+                path = "/v1/messages"
+            } else if path.hasSuffix("/v1") {
+                path += "/messages"
+            }
         }
         components.path = path
+
+        guard let url = components.url else {
+            throw AIClientError.invalidEndpoint
+        }
+        return url
+    }
+
+    public func validatedModelsEndpointURL() throws -> URL {
+        let chatURL = try validatedEndpointURL()
+        guard var components = URLComponents(
+            url: chatURL,
+            resolvingAgainstBaseURL: false
+        ) else {
+            throw AIClientError.invalidEndpoint
+        }
+
+        if provider == .ollama {
+            components.path = "/api/tags"
+            components.query = nil
+        } else {
+            var path = components.path
+            if path.hasSuffix("/chat/completions") {
+                path.removeLast("/chat/completions".count)
+            } else if path.hasSuffix("/messages") {
+                path.removeLast("/messages".count)
+            }
+            if !path.hasSuffix("/models") {
+                path += "/models"
+            }
+            components.path = path
+        }
 
         guard let url = components.url else {
             throw AIClientError.invalidEndpoint
@@ -102,7 +151,10 @@ public enum AIClientError: LocalizedError, Equatable {
     case emptyResponse
     case emptySuggestions
     case emptyTranslations
+    case emptyModels
     case streamingFailure(String)
+    case outputTruncated
+    case incompleteStream
 
     public var errorDescription: String? {
         switch self {
@@ -121,15 +173,21 @@ public enum AIClientError: LocalizedError, Equatable {
                 ? "接口请求失败（HTTP \(status)）"
                 : "接口请求失败（HTTP \(status)）：\(message)"
         case .invalidResponse:
-            "接口响应格式不是 OpenAI Chat Completions 格式"
+            "接口响应格式与所选平台不匹配"
         case .emptyResponse:
             "模型返回了空内容"
         case .emptySuggestions:
             "模型没有返回可用的中文候选"
         case .emptyTranslations:
             "模型没有返回可用的翻译"
+        case .emptyModels:
+            "服务没有返回可用的模型列表"
         case let .streamingFailure(message):
             message.isEmpty ? "流式响应无效" : "流式响应失败：\(message)"
+        case .outputTruncated:
+            "译文未完整生成，请重试"
+        case .incompleteStream:
+            "响应中断，请重试"
         }
     }
 }
@@ -161,22 +219,7 @@ public final class OpenAICompatibleClient: @unchecked Sendable {
     ) throws -> URLRequest {
         try configuration.validate()
         let endpointURL = try configuration.validatedEndpointURL()
-        let tuning = requestTuning(for: purpose)
-        let payload = ChatCompletionRequest(
-            model: configuration.model.trimmingCharacters(
-                in: .whitespacesAndNewlines
-            ),
-            messages: messages,
-            stream: streaming ? true : nil,
-            maxTokens: tuning.maxTokens,
-            temperature: tuning.temperature,
-            responseFormat: tuning.usesJSONResponse
-                ? ChatResponseFormat(type: "json_object")
-                : nil,
-            thinking: tuning.disablesThinking
-                ? ChatThinkingControl(type: "disabled")
-                : nil
-        )
+        let tuning = requestTuning(for: purpose, messages: messages)
 
         var request = URLRequest(url: endpointURL)
         request.httpMethod = "POST"
@@ -189,16 +232,116 @@ public final class OpenAICompatibleClient: @unchecked Sendable {
         let apiKey = configuration.apiKey.trimmingCharacters(
             in: .whitespacesAndNewlines
         )
-        if !apiKey.isEmpty {
-            request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        let model = configuration.model.trimmingCharacters(
+            in: .whitespacesAndNewlines
+        )
+        switch configuration.apiStyle {
+        case .openAIChatCompletions:
+            let payload = ChatCompletionRequest(
+                model: model,
+                messages: configuration.provider == .niLocal
+                    ? LocalModelRequestPolicy.messages(messages, purpose: purpose) : messages,
+                stream: streaming ? true : nil,
+                maxTokens: tuning.maxTokens,
+                temperature: tuning.temperature,
+                responseFormat: tuning.usesJSONResponse
+                    ? ChatResponseFormat(type: "json_object")
+                    : nil,
+                thinking: tuning.disablesThinking
+                    ? ChatThinkingControl(type: "disabled")
+                    : nil
+            )
+            if !apiKey.isEmpty {
+                request.setValue(
+                    "Bearer \(apiKey)",
+                    forHTTPHeaderField: "Authorization"
+                )
+            }
+            request.httpBody = try JSONEncoder().encode(payload)
+            if configuration.provider == .niLocal, purpose == .candidate,
+               var object = try JSONSerialization.jsonObject(with: request.httpBody!) as? [String: Any] {
+                object.removeValue(forKey: "response_format")
+                object["grammar"] = LocalModelRequestPolicy.candidateGrammar(messages: messages)
+                request.httpBody = try JSONSerialization.data(withJSONObject: object)
+            }
+        case .anthropicMessages:
+            let system = messages
+                .filter { $0.role == "system" }
+                .map(\.content)
+                .joined(separator: "\n\n")
+            let payload = AnthropicMessagesRequest(
+                model: model,
+                system: system.isEmpty ? nil : system,
+                messages: messages.filter { $0.role != "system" },
+                stream: streaming ? true : nil,
+                maxTokens: tuning.maxTokens ?? 512,
+                temperature: tuning.temperature
+            )
+            if !apiKey.isEmpty {
+                request.setValue(apiKey, forHTTPHeaderField: "x-api-key")
+            }
+            request.setValue(
+                "2023-06-01",
+                forHTTPHeaderField: "anthropic-version"
+            )
+            request.httpBody = try JSONEncoder().encode(payload)
         }
-        request.httpBody = try JSONEncoder().encode(payload)
         return request
+    }
+
+    public func makeModelsRequest() throws -> URLRequest {
+        let apiKey = configuration.apiKey.trimmingCharacters(
+            in: .whitespacesAndNewlines
+        )
+        if configuration.requiresAPIKey, apiKey.isEmpty {
+            throw AIClientError.missingAPIKey
+        }
+
+        var request = URLRequest(
+            url: try configuration.validatedModelsEndpointURL()
+        )
+        request.httpMethod = "GET"
+        request.timeoutInterval = timeout
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        switch configuration.apiStyle {
+        case .openAIChatCompletions:
+            if !apiKey.isEmpty {
+                request.setValue(
+                    "Bearer \(apiKey)",
+                    forHTTPHeaderField: "Authorization"
+                )
+            }
+        case .anthropicMessages:
+            if !apiKey.isEmpty {
+                request.setValue(apiKey, forHTTPHeaderField: "x-api-key")
+            }
+            request.setValue(
+                "2023-06-01",
+                forHTTPHeaderField: "anthropic-version"
+            )
+        }
+        return request
+    }
+
+    public func listModels() async throws -> [String] {
+        let request = try makeModelsRequest()
+        let (data, response) = try await session.data(for: request)
+        guard let httpResponse = response as? HTTPURLResponse else {
+            throw AIClientError.invalidHTTPResponse
+        }
+        guard (200...299).contains(httpResponse.statusCode) else {
+            let message = OpenAICompatibleResponseParser.errorMessage(from: data)
+            throw AIClientError.httpStatus(httpResponse.statusCode, message)
+        }
+        let models = try AIModelListResponseParser.modelIdentifiers(from: data)
+        guard !models.isEmpty else { throw AIClientError.emptyModels }
+        return models
     }
 
     public func complete(
         messages: [AIChatMessage],
-        purpose: AIChatRequestPurpose = .standard
+        purpose: AIChatRequestPurpose = .standard,
+        requestIdentifier: UUID = UUID()
     ) async throws -> String {
         let startedAt = Date()
         let request = try makeRequest(messages: messages, purpose: purpose)
@@ -210,9 +353,9 @@ public final class OpenAICompatibleClient: @unchecked Sendable {
             let message = OpenAICompatibleResponseParser.errorMessage(from: data)
             throw AIClientError.httpStatus(httpResponse.statusCode, message)
         }
-        let result = try OpenAICompatibleResponseParser.content(from: data)
+        let result = try responseContent(from: data)
         Self.logger.notice(
-            "AI request completed purpose=\(purpose.rawValue, privacy: .public) provider=\(self.providerName, privacy: .public) streaming=false totalMs=\(Int(Date().timeIntervalSince(startedAt) * 1_000)) outputCharacters=\(result.count)"
+            "AI request completed request=\(requestIdentifier.uuidString, privacy: .public) purpose=\(purpose.rawValue, privacy: .public) provider=\(self.providerName, privacy: .public) streaming=false totalMs=\(Int(Date().timeIntervalSince(startedAt) * 1_000)) outputCharacters=\(result.count)"
         )
         return result
     }
@@ -236,6 +379,7 @@ public final class OpenAICompatibleClient: @unchecked Sendable {
     public func stream(
         messages: [AIChatMessage],
         purpose: AIChatRequestPurpose = .standard,
+        requestIdentifier: UUID = UUID(),
         onPartialContent: @escaping @Sendable (String) async -> Void
     ) async throws -> String {
         let startedAt = Date()
@@ -268,6 +412,8 @@ public final class OpenAICompatibleClient: @unchecked Sendable {
         var lastEmittedCount = 0
         var lastEmissionTime = Date.distantPast
         var firstContentMilliseconds: Int?
+        var receivedEvent = false
+        var completedStream = false
         for try await line in bytes.lines {
             try Task.checkCancellation()
             let payload: String
@@ -275,10 +421,11 @@ public final class OpenAICompatibleClient: @unchecked Sendable {
                 in: CharacterSet(charactersIn: "\u{feff}")
             )
             if normalizedLine.hasPrefix("data:") {
+                receivedEvent = true
                 payload = String(normalizedLine.dropFirst(5)).trimmingCharacters(
                     in: .whitespaces
                 )
-                if payload == "[DONE]" { break }
+                if payload == "[DONE]" { completedStream = true; break }
                 guard !payload.isEmpty else { continue }
             } else {
                 payload = normalizedLine.trimmingCharacters(
@@ -297,14 +444,14 @@ public final class OpenAICompatibleClient: @unchecked Sendable {
             }
 
             guard let data = payload.data(using: .utf8) else { continue }
-            if let delta = try OpenAICompatibleStreamParser.contentDelta(
-                from: data
-            ), !delta.isEmpty {
+            try AIResponseCompletionPolicy.validate(data)
+            completedStream = completedStream || AIResponseCompletionPolicy.isTerminal(data)
+            if let delta = try streamContentDelta(from: data), !delta.isEmpty {
                 if firstContentMilliseconds == nil {
                     let elapsed = Int(Date().timeIntervalSince(startedAt) * 1_000)
                     firstContentMilliseconds = elapsed
                     Self.logger.notice(
-                        "AI first content purpose=\(purpose.rawValue, privacy: .public) provider=\(self.providerName, privacy: .public) responseHeadersMs=\(responseHeaderMilliseconds) firstContentMs=\(elapsed)"
+                        "AI first content request=\(requestIdentifier.uuidString, privacy: .public) purpose=\(purpose.rawValue, privacy: .public) provider=\(self.providerName, privacy: .public) responseHeadersMs=\(responseHeaderMilliseconds) firstContentMs=\(elapsed)"
                     )
                 }
                 accumulated.append(delta)
@@ -325,10 +472,9 @@ public final class OpenAICompatibleClient: @unchecked Sendable {
             }
         }
 
+        if receivedEvent, !completedStream { throw AIClientError.incompleteStream }
         if accumulated.isEmpty, !nonEventBody.isEmpty {
-            accumulated = try OpenAICompatibleResponseParser.content(
-                from: nonEventBody
-            )
+            accumulated = try responseContent(from: nonEventBody)
         }
         let result = accumulated.trimmingCharacters(
             in: .whitespacesAndNewlines
@@ -338,7 +484,7 @@ public final class OpenAICompatibleClient: @unchecked Sendable {
             await onPartialContent(accumulated)
         }
         Self.logger.notice(
-            "AI request completed purpose=\(purpose.rawValue, privacy: .public) provider=\(self.providerName, privacy: .public) streaming=true responseHeadersMs=\(responseHeaderMilliseconds) firstContentMs=\(firstContentMilliseconds ?? -1) totalMs=\(Int(Date().timeIntervalSince(startedAt) * 1_000)) outputCharacters=\(result.count)"
+            "AI request completed request=\(requestIdentifier.uuidString, privacy: .public) purpose=\(purpose.rawValue, privacy: .public) provider=\(self.providerName, privacy: .public) streaming=true responseHeadersMs=\(responseHeaderMilliseconds) firstContentMs=\(firstContentMilliseconds ?? -1) totalMs=\(Int(Date().timeIntervalSince(startedAt) * 1_000)) outputCharacters=\(result.count)"
         )
         return result
     }
@@ -360,9 +506,41 @@ public final class OpenAICompatibleClient: @unchecked Sendable {
         configuration.provider?.rawValue ?? "compatible"
     }
 
+    private func responseContent(from data: Data) throws -> String {
+        try AIResponseCompletionPolicy.validate(data)
+        return switch configuration.apiStyle {
+        case .openAIChatCompletions:
+            try OpenAICompatibleResponseParser.content(from: data)
+        case .anthropicMessages:
+            try AnthropicMessagesResponseParser.content(from: data)
+        }
+    }
+
+    private func streamContentDelta(from data: Data) throws -> String? {
+        switch configuration.apiStyle {
+        case .openAIChatCompletions:
+            try OpenAICompatibleStreamParser.contentDelta(from: data)
+        case .anthropicMessages:
+            try AnthropicMessagesResponseParser.contentDelta(from: data)
+        }
+    }
+
     private func requestTuning(
-        for purpose: AIChatRequestPurpose
+        for purpose: AIChatRequestPurpose,
+        messages: [AIChatMessage]
     ) -> AIChatRequestTuning {
+        if configuration.provider == .niLocal {
+            switch purpose {
+            case .candidate:
+                return AIChatRequestTuning(maxTokens: AICandidateOutputBudget(messages: messages).maximumTokens, temperature: 0, usesJSONResponse: true)
+            case .translation:
+                return AIChatRequestTuning(maxTokens: AITranslationOutputBudget.maximumTokens(messages: messages, local: true), temperature: 0.1)
+            case .connectionTest:
+                return AIChatRequestTuning(maxTokens: 8, temperature: 0.1)
+            case .standard:
+                return AIChatRequestTuning(maxTokens: 256, temperature: 0.2)
+            }
+        }
         let disablesThinking = configuration.provider == .deepSeek
             && purpose != .standard
         switch purpose {
@@ -370,14 +548,14 @@ public final class OpenAICompatibleClient: @unchecked Sendable {
             return AIChatRequestTuning()
         case .candidate:
             return AIChatRequestTuning(
-                maxTokens: 128,
+                maxTokens: AICandidateOutputBudget(messages: messages).maximumTokens,
                 temperature: 0,
                 usesJSONResponse: configuration.provider == .deepSeek,
                 disablesThinking: disablesThinking
             )
         case .translation:
             return AIChatRequestTuning(
-                maxTokens: 256,
+                maxTokens: AITranslationOutputBudget.maximumTokens(messages: messages, local: false),
                 temperature: 0.1,
                 disablesThinking: disablesThinking
             )
@@ -388,6 +566,49 @@ public final class OpenAICompatibleClient: @unchecked Sendable {
                 disablesThinking: disablesThinking
             )
         }
+    }
+}
+
+enum AIModelListResponseParser {
+    static func modelIdentifiers(from data: Data) throws -> [String] {
+        guard
+            let object = try JSONSerialization.jsonObject(with: data)
+                as? [String: Any]
+        else {
+            throw AIClientError.invalidResponse
+        }
+
+        var rawIdentifiers: [String] = []
+        if let values = object["data"] as? [[String: Any]] {
+            rawIdentifiers.append(contentsOf: values.compactMap {
+                $0["id"] as? String
+            })
+        }
+        if let values = object["models"] as? [[String: Any]] {
+            rawIdentifiers.append(contentsOf: values.compactMap {
+                ($0["id"] as? String)
+                    ?? ($0["model"] as? String)
+                    ?? ($0["name"] as? String)
+            })
+        }
+        if let values = object["models"] as? [String] {
+            rawIdentifiers.append(contentsOf: values)
+        }
+
+        var seen = Set<String>()
+        return Array(rawIdentifiers.compactMap { rawValue -> String? in
+            let identifier = rawValue.trimmingCharacters(
+                in: .whitespacesAndNewlines
+            )
+            guard
+                !identifier.isEmpty,
+                identifier.count <= 256,
+                seen.insert(identifier).inserted
+            else {
+                return nil
+            }
+            return identifier
+        }.prefix(500))
     }
 }
 
@@ -427,6 +648,66 @@ private actor AIEndpointPrewarmer {
         } catch {
             return
         }
+    }
+}
+
+public enum AnthropicMessagesResponseParser {
+    public static func content(from data: Data) throws -> String {
+        guard
+            let root = try JSONSerialization.jsonObject(with: data)
+                as? [String: Any]
+        else {
+            throw AIClientError.invalidResponse
+        }
+        let errorMessage = OpenAICompatibleResponseParser.errorMessage(from: data)
+        if !errorMessage.isEmpty {
+            throw AIClientError.httpStatus(0, errorMessage)
+        }
+        guard let blocks = root["content"] as? [[String: Any]] else {
+            throw AIClientError.invalidResponse
+        }
+        let value = blocks.compactMap { block -> String? in
+            guard block["type"] as? String == "text" else { return nil }
+            return block["text"] as? String
+        }.joined()
+        let normalized = value.trimmingCharacters(
+            in: .whitespacesAndNewlines
+        )
+        guard !normalized.isEmpty else {
+            throw AIClientError.emptyResponse
+        }
+        return normalized
+    }
+
+    public static func contentDelta(from data: Data) throws -> String? {
+        guard
+            let root = try JSONSerialization.jsonObject(with: data)
+                as? [String: Any]
+        else {
+            throw AIClientError.invalidResponse
+        }
+        let errorMessage = OpenAICompatibleResponseParser.errorMessage(from: data)
+        if !errorMessage.isEmpty {
+            throw AIClientError.streamingFailure(errorMessage)
+        }
+        if
+            root["type"] as? String == "content_block_delta",
+            let delta = root["delta"] as? [String: Any],
+            delta["type"] as? String == "text_delta"
+        {
+            return delta["text"] as? String
+        }
+        if
+            root["type"] as? String == "content_block_start",
+            let block = root["content_block"] as? [String: Any],
+            block["type"] as? String == "text"
+        {
+            return block["text"] as? String
+        }
+        if root["content"] != nil {
+            return try content(from: data)
+        }
+        return nil
     }
 }
 
@@ -616,8 +897,8 @@ public enum AICandidateGenerator {
                 previously_selected 是强偏好，previously_rejected 是负反馈，但语境优先。\
                 禁止寒暄、解释、续句、添字或输出拼音。\
                 校准：luo bo + [萝卜,罗,落]→萝卜；wan xiang cheng + [万象成,玩想成]→万象城；san wei kui + [三位亏,三位,三维]→散尾葵；hui xi niu + [会犀牛,会,回]→灰犀牛；fu di mo→伏地魔；ying wei da→因为大；wei shen m→为什么。\
-                生成 suggestion_count 个候选；当数量大于 1 且有合理选项时，至少一个不同于 local_candidates 第一项。数量为 1 时只返回最优结果，不为凑差异而改词。如实给出 0...1 的 confidence。kind 只能是 context、entity、local、fuzzy、literal。每个候选同时给出 gloss：只保留最常用的一项简短英文释义，不写词典元数据、拉丁学名或多个备选。\
-                只输出 JSON：{\"suggestions\":[{\"text\":\"候选1\",\"gloss\":\"short meaning\",\"confidence\":0.95,\"kind\":\"context\"}]}。\
+                生成 suggestion_count 个候选；当数量大于 1 且有合理选项时，至少一个不同于 local_candidates 第一项。数量为 1 时只返回最优结果，不为凑差异而改词。如实给出 0...1 的 confidence。kind 只能是 context、entity、local、fuzzy、literal。每个候选最后给出 gloss：单词给一项简短英文释义，词组或句子完整翻译，保留人名、动作、否定和时间，不省略原意，不写词典元数据或多个备选，不确定时留空。\
+                按 text、confidence、kind、gloss 的顺序输出 JSON：{\"suggestions\":[{\"text\":\"候选1\",\"confidence\":0.95,\"kind\":\"context\",\"gloss\":\"complete translation\"}]}。\
                 不要解释，不要 Markdown，不要返回拼音本身。
                 """
             ),
@@ -658,6 +939,15 @@ public enum AICandidateGenerator {
         limit: Int
     ) throws -> [AICandidateSuggestion] {
         let parsed = parsedSuggestions(from: response, limit: 9)
+        if parsed.isEmpty {
+            let looksStructured = response.contains("{") || response.contains("[")
+            let normalized = response.replacingOccurrences(of: "```json", with: "")
+                .replacingOccurrences(of: "```", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if looksStructured, (try? JSONSerialization.jsonObject(with: Data(normalized.utf8))) == nil {
+                throw AICandidateResponseError.malformedJSON
+            }
+            throw AICandidateResponseError.noCandidate
+        }
         let ranked = AICandidateRankingPolicy.rankedSuggestions(
             parsed,
             for: context,
@@ -665,7 +955,11 @@ public enum AICandidateGenerator {
             limit: min(max(limit, 1), 9)
         )
         guard !ranked.isEmpty else {
-            throw AIClientError.emptySuggestions
+            let syllables = context.pinyin.split { $0.isWhitespace || $0 == "'" }.count
+            if syllables > 1, parsed.allSatisfy({ $0.text.unicodeScalars.filter(isHan).count < syllables }) {
+                throw AICandidateResponseError.incompleteSyllables
+            }
+            throw AICandidateResponseError.rejectedByPolicy
         }
         return ranked
     }
@@ -745,7 +1039,7 @@ public enum AICandidateGenerator {
                     confidence: (object["confidence"] as? NSNumber)?
                         .doubleValue ?? 0.5,
                     kind: object["kind"] as? String,
-                    gloss: String(gloss.prefix(80))
+                    gloss: CandidateTranslationContent.complete(gloss, source: text)
                 )
             }
         return AICandidateRankingPolicy.rankedSuggestions(
@@ -798,7 +1092,7 @@ public enum AICandidateGenerator {
             }
         }
 
-        if values.isEmpty {
+        if values.isEmpty, !normalized.contains("{"), !normalized.contains("[") {
             values = AIStringListParser.values(
                 from: response,
                 keys: ["suggestions", "candidates"],
@@ -880,7 +1174,7 @@ public enum AITranslationGenerator {
             from: response,
             keys: ["translations", "translation"],
             limit: min(max(limit, 1), 3),
-            maximumLength: 160,
+            maximumLength: CandidateTranslationContent.maximumCharacters,
             requiresCJK: false
         )
         guard !result.isEmpty else {
@@ -945,7 +1239,8 @@ public enum AIStreamingTranslationGenerator {
                 .union(.whitespacesAndNewlines)
         )
         guard !value.isEmpty else { return nil }
-        return String(value.prefix(240))
+        guard value.count <= CandidateTranslationContent.maximumCharacters else { return nil }
+        return value
     }
 
     public static func translation(
@@ -953,7 +1248,7 @@ public enum AIStreamingTranslationGenerator {
         source: String
     ) throws -> String {
         guard
-            let value = displayText(from: response),
+            let value = CandidateTranslationContent.complete(displayText(from: response), source: source),
             TranslationTextNormalizer.key(value)
                 != TranslationTextNormalizer.key(source)
         else {
@@ -1083,7 +1378,7 @@ public enum AIPageTranslationGenerator {
             )
             guard
                 !source.isEmpty,
-                !translation.isEmpty,
+                CandidateTranslationContent.complete(translation, source: source) != nil,
                 TranslationTextNormalizer.key(source)
                     != TranslationTextNormalizer.key(translation)
             else {
@@ -1091,7 +1386,7 @@ public enum AIPageTranslationGenerator {
             }
             result.append(AIPageTranslation(
                 source: source,
-                translation: String(translation.prefix(160))
+                translation: translation
             ))
         }
         guard !result.isEmpty else {
@@ -1308,6 +1603,24 @@ private struct ChatCompletionRequest: Encodable {
         case temperature
         case responseFormat = "response_format"
         case thinking
+    }
+}
+
+private struct AnthropicMessagesRequest: Encodable {
+    let model: String
+    let system: String?
+    let messages: [AIChatMessage]
+    let stream: Bool?
+    let maxTokens: Int
+    let temperature: Double?
+
+    enum CodingKeys: String, CodingKey {
+        case model
+        case system
+        case messages
+        case stream
+        case maxTokens = "max_tokens"
+        case temperature
     }
 }
 

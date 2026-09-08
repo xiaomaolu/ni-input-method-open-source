@@ -75,6 +75,7 @@ mkdir -p "$DMG_SOURCE"
 cp "$LOCALIZED_PACKAGE" "$DMG_SOURCE/"
 cp "$PROJECT_ROOT/resources/DMG-README.txt" \
     "$DMG_SOURCE/安装说明.txt"
+# Keep the notarized image identical in layout to the clean release image.
 hdiutil create \
     -volname "$DISPLAY_NAME $VERSION$ARTIFACT_SUFFIX" \
     -srcfolder "$DMG_SOURCE" \

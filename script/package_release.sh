@@ -5,6 +5,8 @@ APP_NAME="AIIME"
 DISPLAY_NAME="Ni输入法"
 PACKAGE_IDENTIFIER="com.bluuemp.inputmethod.aiime.pkg"
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+bash "$PROJECT_ROOT/script/verify_installer_safety.sh"
+bash "$PROJECT_ROOT/script/test_input_source_diagnostics.sh"
 VERSION="$(plutil -extract CFBundleShortVersionString raw \
     "$PROJECT_ROOT/resources/AIIME-Info.plist")"
 ARTIFACT_SUFFIX="${AIIME_ARTIFACT_SUFFIX:-}"
@@ -58,6 +60,10 @@ AIIME_BUILD_IDENTIFIER="$BUILD_IDENTIFIER" \
     "$PROJECT_ROOT/script/build_and_run.sh" --stage-only
 unregister_release_work_copies
 
+# Static panel diagnostics cannot catch application-level hidden launches.
+# Check the actual staged controller in an isolated LaunchServices app too.
+bash "$PROJECT_ROOT/script/verify_candidate_startup.sh" "$STAGED_APP"
+
 # Older build scripts left discoverable app bundles under dist/. Unregister
 # those generated copies before removing them so LaunchServices cannot retain a
 # second path for the same TIS identity.
@@ -98,6 +104,10 @@ pkgbuild \
 # metadata both point to the one valid system input-method location.
 pkgutil --expand-full "$COMPONENT_PACKAGE_PATH" "$PACKAGE_EXPANSION"
 PACKAGE_INFO="$PACKAGE_EXPANSION/PackageInfo"
+cmp "$PROJECT_ROOT/resources/installer-scripts/postinstall" \
+    "$PACKAGE_EXPANSION/Scripts/postinstall"
+cmp "$PROJECT_ROOT/resources/installer-scripts/preinstall" \
+    "$PACKAGE_EXPANSION/Scripts/preinstall"
 EXPECTED_PAYLOAD="$PACKAGE_EXPANSION/Payload/Library/Input Methods/$APP_NAME.app"
 EXPECTED_REGISTRATION_AGENT="$PACKAGE_EXPANSION/Payload/Library/LaunchAgents/com.bluuemp.inputmethod.aiime.registration.plist"
 
@@ -117,6 +127,11 @@ if find "$PACKAGE_EXPANSION/Payload" -type d -name '*.localized' | grep -q .; th
     exit 1
 fi
 test -x "$EXPECTED_PAYLOAD/Contents/MacOS/$APP_NAME"
+test -x "$EXPECTED_PAYLOAD/Contents/Helpers/NiLocalModelHost"
+test -x "$EXPECTED_PAYLOAD/Contents/Helpers/LocalAI/llama-server"
+test -f "$EXPECTED_PAYLOAD/Contents/Resources/LocalModels-LICENSE.txt"
+codesign --verify --strict "$EXPECTED_PAYLOAD/Contents/Helpers/NiLocalModelHost"
+codesign --verify --strict "$EXPECTED_PAYLOAD/Contents/Helpers/LocalAI/llama-server"
 test -f "$EXPECTED_REGISTRATION_AGENT"
 plutil -lint "$EXPECTED_REGISTRATION_AGENT"
 [[ "$(plutil -extract Label raw "$EXPECTED_REGISTRATION_AGENT")" \
@@ -155,6 +170,9 @@ test ! -e "$EXPECTED_PAYLOAD/Contents/Resources/InfoPlist.strings"
     "$EXPECTED_PAYLOAD/Contents/Info.plist")" == "$DISPLAY_NAME" ]]
 [[ "$(plutil -extract AIIMEBuildIdentifier raw \
     "$EXPECTED_PAYLOAD/Contents/Info.plist")" == "$BUILD_IDENTIFIER" ]]
+[[ "$(plutil -extract CFBundleVersion raw \
+    "$EXPECTED_PAYLOAD/Contents/Info.plist")" == "$(plutil -extract CFBundleVersion raw \
+    "$PROJECT_ROOT/resources/AIIME-Info.plist")" ]]
 [[ "$(plutil -extract LSHasLocalizedDisplayName raw \
     "$EXPECTED_PAYLOAD/Contents/Info.plist")" == "true" ]]
 [[ "$(plutil -extract LSUIElement raw \
@@ -181,10 +199,8 @@ ASSET_CATALOG_INFO="$WORK_ROOT/asset-catalog-info.json"
     > "$ASSET_CATALOG_INFO"
 grep -Fq '"Name" : "AIIMEAppIcon"' "$ASSET_CATALOG_INFO"
 codesign --verify --deep --strict "$EXPECTED_PAYLOAD"
-"$EXPECTED_PAYLOAD/Contents/MacOS/$APP_NAME" --diagnose-engine
-"$EXPECTED_PAYLOAD/Contents/MacOS/$APP_NAME" --diagnose-session
-"$EXPECTED_PAYLOAD/Contents/MacOS/$APP_NAME" --diagnose-settings
-"$EXPECTED_PAYLOAD/Contents/MacOS/$APP_NAME" --diagnose-updater
+bash "$PROJECT_ROOT/script/run_isolated_app_diagnostics.sh" "$EXPECTED_PAYLOAD" \
+    --diagnose-engine --diagnose-session --diagnose-settings --diagnose-updater
 BINARY_STRINGS="$WORK_ROOT/$APP_NAME-binary.strings"
 strings "$EXPECTED_PAYLOAD/Contents/MacOS/$APP_NAME" > "$BINARY_STRINGS"
 grep -Fq 'handleEvent:client:' "$BINARY_STRINGS"
@@ -193,6 +209,7 @@ grep -Fq 'inputText:client:' "$BINARY_STRINGS"
 grep -Fq 'didCommandBySelector:client:' "$BINARY_STRINGS"
 grep -Fq 'AIIMEInputSession' "$BINARY_STRINGS"
 grep -Fq -- '--register-input-source-bundle' "$BINARY_STRINGS"
+grep -Fq -- '--reconcile-installed-input-source' "$BINARY_STRINGS"
 grep -Fq -- '--ensure-input-source-registration' "$BINARY_STRINGS"
 grep -Fq -- '--diagnose-input-source-registration' "$BINARY_STRINGS"
 echo "Verified package destination: /Library/Input Methods/$APP_NAME.app"
@@ -201,9 +218,9 @@ echo "Verified package destination: /Library/Input Methods/$APP_NAME.app"
 rm -rf "$PACKAGE_EXPANSION"
 unregister_release_work_copies
 
-# The postinstall script registers and enables the input source in the active
-# GUI session, refreshes the relevant macOS services, and starts the canonical
-# bundle. Never end the user's entire login session as an installer conclusion.
+# postinstall reconciles registration in the active GUI session, preserves an
+# existing disabled mode, and starts the canonical bundle without restarting
+# system input services. Never end the user's entire login session.
 sed "s/__VERSION__/$VERSION/g" \
     "$PROJECT_ROOT/resources/AIIME-Distribution.xml" \
     > "$DISTRIBUTION_PATH"
@@ -236,6 +253,8 @@ cp "$PACKAGE_PATH" "$UPDATE_PACKAGE_PATH"
 cp "$PACKAGE_PATH" "$DMG_SOURCE/"
 cp "$PROJECT_ROOT/resources/DMG-README.txt" \
     "$DMG_SOURCE/安装说明.txt"
+# Public images contain only the installer and concise instructions.
+# Diagnostic tools remain available separately from the source repository.
 
 rm -f "$DMG_PATH"
 hdiutil create \

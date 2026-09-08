@@ -19,16 +19,21 @@ if [[ $# -gt 0 ]]; then
         usage
         exit 2
     fi
+    [[ "$2" -le 60 ]] || { usage; exit 2; }
     WAIT_SECONDS="$2"
 fi
 
 mkdir -p "$RECORD_DIRECTORY"
 timestamp="$(date -u +%Y%m%dT%H%M%SZ)"
-record_path="$RECORD_DIRECTORY/candidate-window-runtime-$timestamp.log"
+record_path="$RECORD_DIRECTORY/candidate-window-runtime-$timestamp-$(uuidgen).log"
 exec > >(tee "$record_path") 2>&1
 
 echo "check=candidate_window_runtime"
+echo "check_scope=process_identity_and_candidate_panel_logs"
+echo "menu_switch_validation=not_performed"
+echo "physical_keyboard_validation=not_performed"
 echo "checked_at=$timestamp"
+echo "checked_epoch=$(date +%s)"
 echo "installed_app=$INSTALLED_APP"
 
 result="PASS"
@@ -62,7 +67,7 @@ fi
 
 runtime_pid=""
 for candidate_pid in $(pgrep -x "$APP_NAME" 2>/dev/null || true); do
-    command_path="$(ps -p "$candidate_pid" -o command= 2>/dev/null || true)"
+    command_path="$(ps -p "$candidate_pid" -o comm= 2>/dev/null || true)"
     if [[ "$command_path" == "$INSTALLED_BINARY"* ]]; then
         runtime_pid="$candidate_pid"
     fi

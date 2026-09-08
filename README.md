@@ -1,11 +1,17 @@
 # Ni输入法
 
-Ni输入法 is a lightweight, native macOS input method. Version 0.3.15 integrates
+Ni输入法 is a lightweight, native macOS input method. Version 0.3.21 integrates
 librime with a layered Simplified Chinese pinyin dictionary, selectable fuzzy
 pinyin, local user-frequency learning, Chinese punctuation, full-width symbols,
 and pinyin-matched Emoji. It
 displays a native candidate window near the insertion point and adds opt-in AI
 candidate reference plus layered Chinese-English translation.
+
+The same Ni input source can now switch among Simplified Chinese, Japanese,
+Korean, and Vietnamese without adding duplicate entries to macOS. Japanese
+uses romaji with common Kanji plus Hiragana/Katakana candidates, Korean uses
+the standard two-set keyboard, and Vietnamese uses Telex. These three paths
+compose locally and do not require an AI service.
 
 The existing `com.bluuemp.inputmethod.aiime` bundle and input-source IDs stay
 unchanged so an update is recognized as the same installed input method rather
@@ -30,13 +36,21 @@ After the first installation, add Ni输入法 in System Settings under Keyboard,
 Text Input, Edit, Simplified Chinese. Select Ni输入法 and type in TextEdit or Notes.
 Type `nihao` and press Space to commit `你好`. The current build shows the
 pinyin composition inline and a configurable native candidate window near the
-cursor.
+cursor. Fresh installations use the vertical candidate layout by default;
+existing users keep their saved layout preference.
 
-macOS caches input-method registration and icons per login session. Both clean
-installations and normal updates register Ni输入法, refresh the relevant text
-input services, and start the canonical bundle without ending the user's login
-session. Do not repeatedly reinstall, log out, or restart after a registration
-failure; collect the installer and per-user registration logs instead.
+Choose the language from Ni's menu-bar submenu or from Settings > Language &
+Dictionary. Examples: `nihon` → `日本`, `dkssudgktpdy` → `안녕하세요`, and
+`tieengs Vieejt` → `tiếng Việt`. Space commits the highlighted candidate;
+numbers, Tab, and the arrow keys continue to work in the shared candidate
+panel.
+
+macOS caches input-method registration and icons per login session. Normal
+updates preserve complete existing input-source registrations and intentionally
+disabled states. PackageKit owns final bundle registration; the installer does
+not force-republish or start Ni before that completes. Missing sources are
+reconciled separately, and macOS starts Ni when selected. Do not repeatedly
+reinstall after a registration failure; collect the installation logs instead.
 
 To watch those events:
 
@@ -68,16 +82,14 @@ Create the local release image with:
 ./script/package_release.sh
 ```
 
-This produces `dist/Ni输入法-0.3.15.dmg`, containing a package that installs Ni输入法
+This produces `dist/Ni输入法-0.3.21.dmg`, containing a package that installs Ni输入法
 in `/Library/Input Methods`. The app and DMG use Developer ID Application, and
 the installer package uses Developer ID Installer. Release builds are universal
 `arm64 + x86_64` binaries. Neither a clean installation nor an update requests
-logout, restart, or shutdown; both rely on the post-install refresh and start
-the canonical AIIME bundle. The installer first publishes the system bundle,
-then registers and enables the mode inside the active GUI user's bootstrap
-session. It enables the mode-aware parent input method before the selectable
-pinyin child, verifies both TIS records, and retries instead of silently
-reporting success. A system LaunchAgent also
+logout, restart, or shutdown. Complete existing registrations are preserved;
+the installer defers final bundle publication to PackageKit and process launch
+to system input selection. Missing registrations are reconciled with bounded
+checks in the active GUI user's session. A system LaunchAgent also
 runs in each real Aqua user session and registers a missing source at login;
 it does not re-enable a source which that user intentionally disabled. The
 installer transcript is available at `/Library/Logs/NiInputMethodInstall.log`,
@@ -102,7 +114,7 @@ Ni uses Sparkle 2.9.6 with package-based updates because the input method is
 installed in `/Library/Input Methods`. The About page includes “检查更新”, an
 automatic-check toggle, the last check time, and a link to release notes. A
 package update always asks for administrator authorization, but an ordinary
-upgrade is refreshed by the post-install script and does not request logout.
+upgrade preserves existing input-source registrations and does not request logout.
 
 The update feed and every update package are signed with a dedicated Ed25519
 key. Signed-feed validation and pre-extraction package verification must remain
@@ -137,6 +149,18 @@ batch request, caches successes, and temporarily suppresses failed lookups.
 Chinese and English candidates can be translated in the same page. Every
 keystroke cancels stale work, so a late result cannot be attached to a newer
 composition or reorder the page.
+
+AI service profiles include presets for OpenAI, Anthropic, Google Gemini,
+DeepSeek, Volcengine Ark, Kimi, Zhipu AI, Alibaba Cloud Model Studio, MiniMax,
+SiliconFlow, Groq, OpenRouter, and local Ollama, plus a custom OpenAI-compatible
+endpoint. Anthropic uses its native Messages request, authentication, response,
+and streaming formats; the other hosted presets use each provider's documented
+OpenAI-compatible route. Every profile keeps an independent API key in the
+macOS Keychain. The candidate-model field remains editable and provides native
+completion suggestions. Opening the service editor also loads the provider's
+available models from its model-list endpoint when credentials are available;
+Ollama uses its local `/api/tags` catalog, and any unsupported service continues
+to accept a manually entered model ID.
 
 When automatic AI candidate is enabled, a debounced request asks for three
 structured candidates, validates and reranks them locally, then inserts only
@@ -240,8 +264,13 @@ editors use the standard text responder path without extra permission. WeChat,
 Codex, and browser content-editable fields can opt into a narrow Accessibility
 compatibility permission from Settings > Shortcuts. The compatibility layer
 first tries the focused Accessibility text range, then standard Shift+Left
-selection, and only performs the final one-shot InputMethodKit insertion after
-the selected source has been verified.
+selection. If a Chromium/Electron editor visibly selects the exact source but
+keeps reporting its old InputMethodKit range, Ni completes the deterministic
+selection asynchronously before starting the same delete-and-retype animation.
+Synthetic selection keys are passed through every IMK controller session and
+cannot cancel the translation which created them. The safety boundary and
+regression checklist are recorded in
+[`docs/INLINE_TRANSLATION_COMPATIBILITY_CHECK.md`](docs/INLINE_TRANSLATION_COMPATIBILITY_CHECK.md).
 
 Rime records selected local candidates in its user database. Press Shift+Space
 to toggle half/full-width symbols; pinyin such as `xiaolian`, `zan`, `duigou`,
@@ -265,6 +294,26 @@ pinyin-mode cards, while longer descriptions wrap instead of clipping controls.
 The compact local glossary is derived from CC-CEDICT published by MDBG and is
 distributed under CC BY-SA 4.0. Attribution and snapshot metadata are bundled
 in `resources/CC-CEDICT-NOTICE.txt` and the glossary header.
+
+## Local model center (local test build)
+
+Settings → AI → 本地模型 now manages optional model downloads inside Ni. Users
+can pause/resume downloads, install multiple models, and enable one at a time.
+Downloads are pinned to a revision, size, and SHA-256; executable code is bundled
+and signed with the app rather than downloaded as a plugin. Apple Silicon only;
+normal input remains available on Intel.
+
+Ni Lite (Qwen3.5 0.8B Q4_0) and Ni Classic (Qwen3 0.6B Q8_0) are the initial
+translation test models. Settings now explicitly select Local or Online/Custom
+as the exclusive source for candidates and translation. Local candidates default
+on for a new configuration; explicit opt-outs are preserved. Small-model candidate
+accuracy remains experimental and is validated before display. Download and hash
+verification show actual byte progress; installation/loading/prewarm show stages,
+not invented percentages. Disabling Local does not silently select Online.
+Full scope, measured
+results, known quality limits, and outstanding installed-editor tests are in
+[`docs/LOCAL_MODEL_CENTER_PLAN.md`](docs/LOCAL_MODEL_CENTER_PLAN.md) and
+[`docs/LOCAL_MODEL_CENTER_QA.md`](docs/LOCAL_MODEL_CENTER_QA.md).
 
 ## Versioning
 

@@ -3,11 +3,38 @@
 # Stop an already-running input method before Installer replaces its binary.
 # Otherwise macOS can keep the old executable mapped while the bundle on disk
 # already reports the new version.
-/usr/bin/pkill -x AIIME >/dev/null 2>&1 || true
-
 LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 console_user=$(/usr/bin/stat -f '%Su' /dev/console 2>/dev/null || true)
 console_uid=$(/usr/bin/id -u "$console_user" 2>/dev/null || true)
+
+# Stop a previously loaded discovery helper before replacing its executable.
+# postinstall is the sole registration owner during this installation. The
+# shipped RunAtLoad agent is left unloaded until the user's next login.
+case "$console_uid" in
+    ''|*[!0-9]*) ;;
+    *)
+        if [ "$console_uid" -ge 501 ]; then
+            agent_target="gui/$console_uid/com.bluuemp.inputmethod.aiime.registration"
+            if /bin/launchctl print "$agent_target" >/dev/null 2>&1; then
+                /bin/launchctl bootout "$agent_target" || {
+                    echo "Could not stop the previous Ni registration helper."
+                    exit 1
+                }
+            fi
+        fi
+        ;;
+esac
+
+/usr/bin/pkill -x AIIME >/dev/null 2>&1 || true
+attempt=0
+while /usr/bin/pgrep -x AIIME >/dev/null 2>&1; do
+    attempt=$((attempt + 1))
+    if [ "$attempt" -ge 5 ]; then
+        echo "Ni is still running; installation stopped before replacing its executable."
+        exit 1
+    fi
+    /bin/sleep 1
+done
 
 unregister_for_console_user() {
     target_bundle="$1"
@@ -24,9 +51,6 @@ unregister_for_console_user() {
 # it during an upgrade can race TextInputMenuAgent and make the source vanish
 # until the user's next login. Only stale malformed relocation paths need to be
 # explicitly unregistered.
-unregister_for_console_user "/Library/Input Methods/AIIME.localized/AIIME.app"
-unregister_for_console_user "/Library/Input Methods/AIIME-1.localized/AIIME.app"
-
 # Remove only the two malformed containers created by the broken 0.3.0
 # package. Verify the nested app belongs to AIIME before removing anything.
 for container in \
@@ -40,6 +64,7 @@ do
             "$nested_app/Contents/Info.plist" 2>/dev/null || true)
         case "$bundle_id" in
             com.bluuemp.inputmethod.aiime|com.bluuemp.inputmethod.aiime.v1)
+                unregister_for_console_user "$nested_app"
                 /bin/rm -rf "$container"
                 ;;
         esac

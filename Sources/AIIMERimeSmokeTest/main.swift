@@ -112,6 +112,43 @@ guard selected.handled, selected.commitText?.isEmpty == false else {
     exit(1)
 }
 
+let expectedSecondSegmentPage = candidates(for: "hao")
+session.clear()
+session.setCandidatePageSize(3)
+var multiSegmentPage: AIIMERimeResult?
+for scalar in "nihao".unicodeScalars {
+    multiSegmentPage = session.processKey(Int(scalar.value), modifiers: 0)
+}
+var secondSegmentResult: AIIMERimeResult?
+var didAdvanceMultiSegmentPage = false
+for _ in 0..<40 {
+    guard let page = multiSegmentPage else { break }
+    if didAdvanceMultiSegmentPage,
+        let index = page.candidates.firstIndex(where: { $0.count == 1 })
+    {
+        secondSegmentResult = session.selectVisibleCandidate(at: index)
+        break
+    }
+    let nextPage = session.changeCandidatePageBackward(false)
+    guard nextPage.handled, nextPage.candidates != page.candidates else { break }
+    multiSegmentPage = nextPage
+    didAdvanceMultiSegmentPage = true
+}
+guard
+    let secondSegmentResult,
+    secondSegmentResult.handled,
+    secondSegmentResult.commitText?.isEmpty != false,
+    secondSegmentResult.candidates == expectedSecondSegmentPage
+else {
+    fputs(
+        "A new pinyin segment inherited the previous candidate page: "
+            + "expected \(expectedSecondSegmentPage), got "
+            + "\(secondSegmentResult?.candidates ?? [])\n",
+        stderr
+    )
+    exit(1)
+}
+
 session.clear()
 session.setCandidatePageSize(9)
 var incompleteWhyCandidates: [String] = []
@@ -463,6 +500,7 @@ guard FileManager.default.fileExists(atPath: userDictionaryURL.path) else {
 
 print("Rime \(session.version): nihao -> \(committedText!)")
 print("Candidate paging: 3 items per page, selection -> \(selected.commitText!)")
+print("Candidate page reset: every new pinyin segment starts on page 1")
 print("Incomplete phrase ranking: weishenm -> \(incompleteWhyCandidates[0])")
 print("Core phrase ranking: fudimo -> \(properNounCandidates[0])")
 print("Fuzzy pinyin: zongguo -> \(fuzzyCandidates[0])")

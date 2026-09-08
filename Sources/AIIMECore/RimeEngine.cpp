@@ -55,7 +55,7 @@ class RimeRuntime {
     traits.user_data_dir = user_data_path_.c_str();
     traits.distribution_name = "Ni输入法";
     traits.distribution_code_name = "aiime";
-    traits.distribution_version = "0.3.15";
+    traits.distribution_version = "0.3.20";
     traits.app_name = "rime.aiime";
     // Preset-vocabulary expansion skips entries whose rare characters are not
     // present in the compact base dictionary. They are harmless but can emit
@@ -354,6 +354,12 @@ RimeResult RimeEngine::SelectVisibleCandidate(int index) {
   }
   const bool handled = state.runtime.api()->select_candidate(
       state.session_id, state.candidate_offset + index);
+  // Selecting a one-syllable candidate can advance Rime to the next segment
+  // without producing a commit yet. That segment is a new candidate context
+  // and must start on page one instead of inheriting this segment's offset.
+  if (handled) {
+    state.candidate_offset = 0;
+  }
   return state.Snapshot(handled);
 }
 
@@ -376,6 +382,9 @@ RimeResult RimeEngine::SelectHighlightedCandidate() {
   }
   const bool handled = state.runtime.api()->select_candidate(
       state.session_id, state.candidate_offset + relative_highlight);
+  if (handled) {
+    state.candidate_offset = 0;
+  }
   return state.Snapshot(handled);
 }
 

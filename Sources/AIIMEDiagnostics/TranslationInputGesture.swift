@@ -96,6 +96,27 @@ public enum InlineTranslationKeyboardSelectionPlan {
     }
 }
 
+/// Restricts the only unverified replacement path to a complete, exact
+/// keyboard selection whose source was read back immediately before the
+/// shortcut changed the selection. This policy is intentionally independent
+/// from AppKit so release tests can prevent future compatibility changes from
+/// weakening the safety boundary.
+public enum InlineTranslationDeterministicSelectionPolicy {
+    public static func isEligible(
+        source: String,
+        sourceWasVerifiedBeforeSelection: Bool,
+        postedBackwardStepCount: Int,
+        targetRemainedFrontmost: Bool
+    ) -> Bool {
+        !source.isEmpty
+            && sourceWasVerifiedBeforeSelection
+            && postedBackwardStepCount
+                == InlineTranslationKeyboardSelectionPlan
+                    .backwardStepCount(source: source)
+            && targetRemainedFrontmost
+    }
+}
+
 public struct InlineTranslationAnimationPlan: Equatable, Sendable {
     public let deletionCharactersPerFrame: Int
     public let insertionCharactersPerFrame: Int
