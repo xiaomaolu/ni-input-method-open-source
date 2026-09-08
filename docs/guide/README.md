@@ -14,6 +14,7 @@ Ni 是一款以本地输入为基础的 macOS 输入法。在日常拼音输入�
 - [AI 服务](ai-services.md)：查看正在使用的模型，配置并切换服务。
 - [本地模型](local-models.md)：在 Ni 内下载、安装和启用模型。
 - [常见问题](troubleshooting.md)：菜单缺失、候选不出现、AI 慢和翻译失败。
+- [技术来源与致谢](sources-and-credits.md)：Rime、词库、模型与参考项目的来源说明。
 
 ## 三种使用方式
 

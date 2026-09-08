@@ -21,4 +21,5 @@
 - [数据与隐私](privacy.md)
 - [常见问题](troubleshooting.md)
 - [版本说明](release-notes.md)
+- [技术来源与致谢](sources-and-credits.md)
 - [反馈与支持](support.md)
