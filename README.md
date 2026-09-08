@@ -2,8 +2,6 @@
 
 **中文用户手册：** [从这里开始](docs/guide/README.md) · [完整目录](docs/guide/SUMMARY.md)
 
-**GitBook：** [接入与维护说明](docs/GITBOOK_MAINTENANCE.md)。用户手册与开发、诊断文档分开维护。
-
 Ni输入法 is a lightweight, native macOS input method. Version 0.3.21 integrates
 librime with a layered Simplified Chinese pinyin dictionary, selectable fuzzy
 pinyin, local user-frequency learning, Chinese punctuation, full-width symbols,
