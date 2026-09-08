@@ -1,5 +1,7 @@
 # Ni输入法
 
+[![Repository safety](https://github.com/xiaomaolu/ni-input-method-open-source/actions/workflows/repository-safety.yml/badge.svg)](https://github.com/xiaomaolu/ni-input-method-open-source/actions/workflows/repository-safety.yml)
+
 **中文用户手册：** [从这里开始](docs/guide/README.md) · [完整目录](docs/guide/SUMMARY.md)
 
 Ni 是以本地中文输入为基础的 macOS 输入法，提供可选的 AI 候选、翻译和本地模型。普通拼音输入不需要 API Key。
@@ -149,8 +151,8 @@ After creating the release DMG, prepare the two online update assets with:
 ```
 
 Upload `dist/NiInputMethod-<version>.pkg` and `dist/appcast.xml` to the public
-binary-only repository's matching `v<version>` GitHub release. Source code may
-remain private; the feed and package must be reachable without a GitHub login
+binary-only repository's matching `v<version>` GitHub release. Public source
+and binary releases are maintained separately; the feed and package must be reachable without a GitHub login
 for installed copies to update.
 
 ## Current milestone
