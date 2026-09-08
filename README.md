@@ -2,6 +2,15 @@
 
 **中文用户手册：** [从这里开始](docs/guide/README.md) · [完整目录](docs/guide/SUMMARY.md)
 
+Ni 是以本地中文输入为基础的 macOS 输入法，提供可选的 AI 候选、翻译和本地模型。普通拼音输入不需要 API Key。
+
+- **下载安装：** [官方 Releases](https://github.com/xiaomaolu/ni-input-method-releases/releases/latest) · [安装指南](docs/guide/getting-started.md)
+- **参与开发：** [贡献指南](CONTRIBUTING.md) · [安全反馈](SECURITY.md)
+- **来源与许可：** [第三方说明](THIRD_PARTY_NOTICES.md) · [技术来源与致谢](docs/guide/sources-and-credits.md)
+- **维护者：** [开源准备清单](docs/OPEN_SOURCE_READINESS.md)
+
+Ni 自有代码采用 [MIT License](LICENSE)，版权署名为公开维护者账号 xiaomaolu。第三方组件和词库继续遵循各自许可，详见[第三方说明](THIRD_PARTY_NOTICES.md)。
+
 Ni输入法 is a lightweight, native macOS input method. Version 0.3.21 integrates
 librime with a layered Simplified Chinese pinyin dictionary, selectable fuzzy
 pinyin, local user-frequency learning, Chinese punctuation, full-width symbols,
@@ -20,6 +29,12 @@ unchanged so an update is recognized as the same installed input method rather
 than creating a duplicate entry.
 
 ## Build and install
+
+Requires macOS 14 or later and an Xcode toolchain with Swift 6 support.
+The optional embedded model runtime requires Apple Silicon. Start with the
+non-installing checks in [CONTRIBUTING.md](CONTRIBUTING.md).
+The following command **installs and launches the development input method**;
+use a separate test account and do not run it just to inspect the source:
 
 ```sh
 ./script/build_and_run.sh --verify
@@ -73,8 +88,7 @@ number from the real input-method process is required; the standalone AppKit
 diagnostic is not sufficient. The incident history and release checklist are in
 [`docs/CANDIDATE_WINDOW_RUNTIME_CHECK.md`](docs/CANDIDATE_WINDOW_RUNTIME_CHECK.md).
 
-The Codex Run action invokes the same script without arguments. Other supported
-modes are `--debug`, `--logs`, and `--telemetry`.
+The same script supports `--debug`, `--logs`, and `--telemetry`.
 
 ## Installer image
 
@@ -164,8 +178,8 @@ available models from its model-list endpoint when credentials are available;
 Ollama uses its local `/api/tags` catalog, and any unsupported service continues
 to accept a manually entered model ID.
 
-When automatic AI candidate is enabled, a debounced request asks for three
-structured candidates, validates and reranks them locally, then inserts only
+When automatic AI candidate is enabled, a debounced request asks for one
+structured candidate, validates it locally, then inserts only
 the best result in the fixed second position.
 It carries the small Ni logo, shows request state in the candidate header, and
 uses both memory and a small persistent local response cache. AI candidate work
@@ -240,7 +254,8 @@ conservative fuzzy initials/finals plus several adjacent-key mistakes, and
 The selected scheme takes effect on the next composition without reinstalling
 or restarting the input method.
 
-Every build now runs a clean-engine, 147-case candidate regression corpus. It
+Every build runs the clean-engine candidate regression corpus in
+`resources/rime/candidate_regression.tsv`. It
 checks daily expressions, Ni product vocabulary, technical terms, proper nouns,
 current internet language, natural full sentences, English product names, and
 common fuzzy spellings against explicit top-1/top-3 expectations. The smoke suite

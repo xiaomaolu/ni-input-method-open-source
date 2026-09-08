@@ -8,3 +8,39 @@ dist/
 .DS_Store
 xcuserdata/
 *.xcuserstate
+
+# Local credentials and signing material (public keys / licenses stay tracked).
+.env
+.env.*
+!.env.example
+!.env.*.example
+*.p8
+*.p12
+*.pfx
+*.key
+*.pem
+*.keychain
+*.keychain-db
+.secrets/
+secrets/
+
+# User input, personal dictionaries and diagnostic exports.
+AICandidateFeedback.json
+LocalCandidateMemory.json
+*.userdb/
+*.userdb.txt
+diagnostics-private/
+*.local.json
+*.local.toml
+*.local.yaml
+
+# Local security scan reports may contain sensitive findings.
+gitleaks-report.*
+security-reports/
+
+# Personal editor / agent setup is not part of the published source.
+.codex/
+.claude/
+.cursor/
+.idea/
+.vscode/
