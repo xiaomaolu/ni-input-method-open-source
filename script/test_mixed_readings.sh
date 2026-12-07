@@ -10,10 +10,12 @@ cat >"$tmp/check.cpp" <<'CPP'
 #include <cassert>
 int main(int argc, char** argv) {
   aiime::MixedReadings r(argv[1]);
-  assert(r.expand({"wo","q","b","y","le"}) == "wo'qing'bao'yan'le");
-  assert(r.expand({"ni","b","y","ma"}) == "ni'bei'you'ma");
-  assert(r.expand({"ni","bu","y","ma"}) == "ni'bu'y'ma");
+  assert(r.paths({"wo","q","b","y","le"}).primary == "wo'qing'bao'yan'le");
+  assert(r.paths({"ni","b","y","ma"}).primary == "ni'bei'you'ma");
+  assert(r.paths({"ni","bu","y","ma"}).primary == "ni'bu'y'ma");
 }
 CPP
 c++ -std=c++17 -I"$root/Sources/AIIMECore" "$tmp/check.cpp" -o "$tmp/check"
 "$tmp/check" "$tmp"
+python3 "$root/script/test_mixed_properties.py"
+python3 "$root/script/test_correction_properties.py"

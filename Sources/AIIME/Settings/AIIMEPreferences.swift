@@ -856,6 +856,10 @@ enum AIIMEPreferences {
         )
     }
 
+    static var translationEnabled: Bool {
+        UserDefaults.standard.bool(forKey: Key.aiTranslationEnabled)
+    }
+
     static var aiSnapshot: AIPreferencesSnapshot {
         snapshot(for: candidateModelSource == .api ? .online : .local,
                  candidateDisabled: candidateModelSource == .off)
@@ -920,7 +924,7 @@ enum AIIMEPreferences {
                     && LocalModelCatalog.model(defaults.string(forKey: LocalModelCenter.selectedKey))?.supportsCandidates != false
                     && AIInferenceSource.localCandidatesEnabled(in: defaults),
                 candidatePosition: aiCandidatePosition,
-                translationEnabled: defaults.bool(forKey: Key.aiTranslationEnabled),
+                translationEnabled: translationEnabled,
                 systemTranslationEnabled: systemOnly || (configuration?.model != PlamoTranslationPolicy.modelID
                     && configuration?.model != OpusTranslationPolicy.modelID
                     && defaults.bool(forKey: Key.aiSystemTranslationEnabled)),
@@ -939,9 +943,7 @@ enum AIIMEPreferences {
                 forKey: Key.aiCandidateReferenceEnabled
             ),
             candidatePosition: aiCandidatePosition,
-            translationEnabled: defaults.bool(
-                forKey: Key.aiTranslationEnabled
-            ),
+            translationEnabled: translationEnabled,
             systemTranslationEnabled: defaults.bool(
                 forKey: Key.aiSystemTranslationEnabled
             ),

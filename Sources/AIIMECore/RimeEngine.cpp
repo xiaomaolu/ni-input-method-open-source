@@ -468,9 +468,16 @@ std::vector<std::string> RimeEngine::MixedSuggestions(const std::string& preedit
     }
     api->candidate_list_end(&it);
   };
-  auto expanded=st.runtime.readings().expand(parts);
-  probe(expanded);
-  if(expanded!=anchored) probe(anchored);
+  auto paths=st.runtime.readings().paths(parts);
+  probe(paths.primary);
+  if (!paths.alternate.empty() && paths.alternate != paths.primary) {
+    auto before=out.size();
+    probe(paths.alternate);
+    // Retain the established first reading and expose the first distinct alternative.
+    if (before>1 && out.size()>before)
+      std::rotate(out.begin()+1,out.begin()+before,out.begin()+before+1);
+  }
+  if(paths.primary!=anchored && paths.alternate!=anchored) probe(anchored);
   return out;
 }
 

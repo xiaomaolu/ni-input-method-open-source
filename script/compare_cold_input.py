@@ -20,7 +20,7 @@ FIXTURES = ROOT / "Tests/Fixtures"
 INSTALLED = Path("/Library/Input Methods/AIIME.app/Contents")
 
 
-def measure(checkout, tmp):
+def measure(checkout, tmp, cases=FIXTURES/"b82-cold-input.tsv"):
     tmp.mkdir()
     contents = tmp / "RankCheck.app/Contents"
     exe = contents / "MacOS/RankCheck"
@@ -55,7 +55,7 @@ def measure(checkout, tmp):
     link_cmd[link_cmd.index("-o")+1] = str(exe)
     subprocess.run(link_cmd, check=True)
     output = subprocess.check_output([exe, "--diagnose-session"], text=True, env={
-        **os.environ, "NI_CASES": str(FIXTURES/"b82-cold-input.tsv")
+        **os.environ, "NI_CASES": str(cases)
     })
     return [json.loads(line) for line in output.splitlines() if line.startswith("{")]
 
@@ -65,12 +65,13 @@ def rank(row):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
+    if len(sys.argv) not in (3, 4):
         sys.exit(__doc__)
+    cases = Path(sys.argv[3]).resolve() if len(sys.argv) == 4 else FIXTURES/"b82-cold-input.tsv"
     with tempfile.TemporaryDirectory(prefix="ni-cold-") as directory:
-        old, new = [measure(Path(arg).resolve(), Path(directory)/str(i))
-                    for i, arg in enumerate(sys.argv[1:])]
-    assert len(new) == len(old) == len((FIXTURES/"b82-cold-input.tsv").read_text().splitlines())
+        old, new = [measure(Path(arg).resolve(), Path(directory)/str(i), cases)
+                    for i, arg in enumerate(sys.argv[1:3])]
+    assert len(new) == len(old) == len(cases.read_text().splitlines())
     for a,b in zip(old,new):
         assert a["raw"] == b["raw"]
         print(b["group"], b["raw"], rank(a), rank(b), sep="\t")

@@ -33,3 +33,5 @@ zh-hans-t-essay-bgw-compact.gram，采用上游 LGPL-3.0 授权，未经修改�
 SHA-256 为 d3cb2438c1fdcd6a855dd6ca8f5c1060a29273c6b64c2c2c69af67cd71b6aa7e。
 
 混合拼音索引 mixed-readings.tsv 由 script/build_mixed_readings.py 从上述 ni_modern 词表生成，沿用 CC BY 4.0。索引保存有明显词频优势的读音，不含用户输入或学习数据。
+
+同一生成脚本生成的 mixed-alternatives.tsv 记录有完整音节约束的候选读音，数据同样沿用 CC BY 4.0。

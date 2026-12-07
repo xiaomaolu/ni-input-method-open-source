@@ -11,13 +11,13 @@ Ni 是以本地中文输入为基础的 macOS 输入法，提供可选的 AI 候
 - **来源与许可：** [第三方说明](THIRD_PARTY_NOTICES.md) · [技术来源与致谢](docs/guide/sources-and-credits.md)
 - **维护者：** [开源准备清单](docs/OPEN_SOURCE_READINESS.md)
 
-当前分支为 **0.3.31 b82 源码预览**。[预览改动与测试结果](docs/B82_PREVIEW.md) · [稳定版 b81 源码](https://github.com/xiaomaolu/ni-input-method-open-source/tree/v0.3.30)。
+当前源码版本为 **0.3.31（b83）**。[b83 改动与测试结果](docs/B83_LOCAL.md) · [上一版 b81 源码](https://github.com/xiaomaolu/ni-input-method-open-source/tree/v0.3.30)。
 
 [0.3.30（b81）发布核对与已知问题](docs/RELEASE_0.3.30.md)
 
 Ni 自有代码采用 [MIT License](LICENSE)，版权署名为公开维护者账号 xiaomaolu。第三方组件和词库继续遵循各自许可，详见[第三方说明](THIRD_PARTY_NOTICES.md)。
 
-Ni输入法 is a lightweight, native macOS input method. Version 0.3.30 integrates
+Ni输入法 is a lightweight, native macOS input method. Version 0.3.31 integrates
 librime with a layered Simplified Chinese pinyin dictionary, selectable fuzzy
 pinyin, local user-frequency learning, Chinese punctuation, full-width symbols,
 and pinyin-matched Emoji. It
@@ -104,7 +104,7 @@ Create the local release image with:
 ./script/package_release.sh
 ```
 
-This produces `dist/Ni输入法-0.3.30.dmg`, containing a package that installs Ni输入法
+This produces `dist/Ni输入法-0.3.31.dmg`, containing a package that installs Ni输入法
 in `/Library/Input Methods`. The app and DMG use Developer ID Application, and
 the installer package uses Developer ID Installer. Release builds are universal
 `arm64 + x86_64` binaries. Neither a clean installation nor an update requests

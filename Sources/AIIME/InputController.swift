@@ -1890,12 +1890,12 @@ final class InputSession: NSObject, @unchecked Sendable {
                 source: .english(word: token.displayText)))
         }
 
+        let mixed = activeRimeSchemaIdentifier.hasPrefix("aiime_pinyin")
+            ? LocalCandidateMemoryStore.mixedSyllables(currentPreedit) : nil
         var preferredSentence: String?
         if englishMatch == nil, !englishDirectMode, rimeSession.firstCandidatePage,
            currentPreedit.unicodeScalars.allSatisfy({ $0.isASCII }), !values.isEmpty {
             let raw = rimeSession.rawInput
-            let mixed = activeRimeSchemaIdentifier.hasPrefix("aiime_pinyin")
-                ? LocalCandidateMemoryStore.mixedSyllables(currentPreedit) : nil
             preferredSentence = localCandidateMemory.confirmedSentence(for: raw)
                 ?? mixed.flatMap { localCandidateMemory.confirmedMixedSentence(for: $0) }
             if let text = preferredSentence {
@@ -1999,9 +1999,27 @@ final class InputSession: NSObject, @unchecked Sendable {
                    if case .ai = values[$0].source { return false }
                    return true
                }) {
-                let item = values.remove(at: index)
-                values.insert(item, at: slot)
+                values.swapAt(index, slot)
             }
+        }
+        if englishMatch == nil, !englishDirectMode, rimeSession.firstCandidatePage,
+           let mixed, mixed.count >= 5 {
+            // Only a native candidate retains the engine index needed to continue composing.
+            func prefix(_ c: LocalDisplayCandidate) -> Bool {
+                if case .rime = c.source {
+                    return (2..<mixed.count).contains(c.item.text.count) &&
+                        c.item.text.unicodeScalars.allSatisfy { (0x3400...0x9fff).contains($0.value) }
+                }
+                return false
+            }
+            if !values.prefix(limit).contains(where: prefix),
+               let index = values.indices.dropFirst(limit).first(where: { prefix(values[$0]) }),
+               let slot = values.indices.prefix(limit).dropFirst(2).last(where: {
+                   if case .rime(let i) = values[$0].source {
+                       return i != 0 && values[$0].item.text.count == mixed.count
+                   }
+                   return false
+               }) { values.swapAt(index,slot) }
         }
         currentDisplayCandidates = Array(values.prefix(limit))
         if
@@ -2107,68 +2125,34 @@ final class InputSession: NSObject, @unchecked Sendable {
     private func resolvedCandidateTranslation(
         for source: String
     ) -> ResolvedCandidateTranslation? {
-        guard AIIMEPreferences.aiSnapshot.translationEnabled else {
+        guard AIIMEPreferences.translationEnabled else {
             return nil
         }
-        let usesLocalModel = AIIMEPreferences.translationModelSource == .local
-        let dictionarySource = LocalCandidateGlossGenerator.normalizedSource(source)
-        let wholePhrase = CandidateTranslationPolicy.requiresWholePhrase(source)
-        let sources = [
-            (
-                translationMemory.suggestions(for: source, limit: 1),
-                false
-            ),
-            (
-                localTranslationDictionary.curatedSuggestions(
-                    for: dictionarySource,
-                    limit: 1
-                ),
-                false
-            ),
-            // A small model must not replace an available dictionary gloss
-            // with a fluent but incorrect guess (for example radish -> rabbit).
-            (
-                usesLocalModel && !wholePhrase ? localTranslationDictionary.fallbackSuggestions(
-                    for: dictionarySource, limit: 1
-                ) : [],
-                false
-            ),
-            (
-                translationCache.suggestions(for: source, limit: 1,
-                    scope: AIIMEPreferences.candidateTranslationCacheScope),
-                false
-            ),
-            (
-                source == automaticAICandidate ? automaticAICandidateGloss.map { [$0] } ?? [] : [],
-                wholePhrase
-            ),
-            (
-                localTranslationDictionary.fallbackSuggestions(
-                    for: dictionarySource,
-                    limit: 1
-                ),
-                true
-            ),
-        ]
         let sourceKey = Self.translationKey(source)
-        for (values, isProvisional) in sources {
+        func accepted(_ values: [String], provisional: Bool = false) -> ResolvedCandidateTranslation? {
             for value in values {
-                let normalized = value.trimmingCharacters(
-                    in: .whitespacesAndNewlines
-                )
-                if
-                    !normalized.isEmpty,
-                    CandidateTranslationContent.complete(normalized, source: source) != nil,
-                    Self.translationKey(normalized) != sourceKey
-                {
-                    return ResolvedCandidateTranslation(
-                        text: normalized,
-                        isProvisional: isProvisional
-                    )
+                let text = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !text.isEmpty, CandidateTranslationContent.complete(text, source: source) != nil,
+                   Self.translationKey(text) != sourceKey {
+                    return ResolvedCandidateTranslation(text: text, isProvisional: provisional)
                 }
             }
+            return nil
         }
-        return nil
+        if let hit = accepted(translationMemory.suggestions(for: source, limit: 1)) { return hit }
+        let key = LocalCandidateGlossGenerator.normalizedSource(source)
+        if let hit = accepted(localTranslationDictionary.curatedSuggestions(for: key, limit: 1)) { return hit }
+        let wholePhrase = CandidateTranslationPolicy.requiresWholePhrase(source)
+        let preferFallback = !wholePhrase && AIIMEPreferences.translationModelSource == .local
+        func fallback(_ provisional: Bool) -> ResolvedCandidateTranslation? {
+            accepted(localTranslationDictionary.fallbackSuggestions(for: key, limit: 1), provisional: provisional)
+        }
+        if preferFallback, let hit = fallback(false) { return hit }
+        if let hit = accepted(translationCache.suggestions(for: source, limit: 1,
+                scope: AIIMEPreferences.candidateTranslationCacheScope)) { return hit }
+        if source == automaticAICandidate, let gloss = automaticAICandidateGloss,
+           let hit = accepted([gloss], provisional: wholePhrase) { return hit }
+        return preferFallback ? nil : fallback(true)
     }
 
     private func showLocalCandidates(client: any IMKTextInput) {
@@ -2183,7 +2167,7 @@ final class InputSession: NSObject, @unchecked Sendable {
         let candidateWindow = candidateWindow
         let preedit = currentPreedit
         let showsPendingTranslation = automaticTranslationIdentifier != nil
-            && AIIMEPreferences.aiSnapshot.translationEnabled
+            && AIIMEPreferences.translationEnabled
         let items = currentDisplayCandidates.map { candidate in
             if gridExpanded { return CandidateDisplayItem(text: candidate.item.text, allowsTranslationAction: false) }
             if case .smart = candidate.source { return candidate.item }
@@ -2210,7 +2194,7 @@ final class InputSession: NSObject, @unchecked Sendable {
                     _ = self.processKey(Self.expandGridKey, modifiers: 0, client: client)
                 } : nil,
                 gridColumns: gridExpanded ? Self.gridColumns : 0,
-                reserveGlossLine: !gridExpanded && AIIMEPreferences.aiSnapshot.translationEnabled,
+                reserveGlossLine: !gridExpanded && AIIMEPreferences.translationEnabled,
                 highlightedIndex: highlightedIndex,
                 caretRect: caretRect,
                 showNumbersOverride: englishDirectMode ? false : nil,
@@ -3552,10 +3536,7 @@ final class InputSession: NSObject, @unchecked Sendable {
         )
         switch currentDisplayCandidates[index].source {
         case let .rime(rimeIndex):
-            localCandidateMemory.noteAlternativeSelection(
-                composition: currentPreedit,
-                selectedCandidate: currentDisplayCandidates[index].item.text
-            )
+            let composition = currentPreedit
             let raw = rimeSession.rawInput
             let selected = currentDisplayCandidates[index].item.text
             let completeChinese = selected.count >= 3 && selected.unicodeScalars.allSatisfy {
@@ -3565,6 +3546,9 @@ final class InputSession: NSObject, @unchecked Sendable {
                 && currentPreedit.unicodeScalars.allSatisfy { $0.isASCII }
                 && !IsSecureEventInputEnabled()
             let result = rimeSession.selectVisibleCandidate(at: rimeIndex)
+            if result.commitText == selected {
+                localCandidateMemory.noteAlternativeSelection(composition: composition, selectedCandidate: selected)
+            }
             if revisesChoice, result.commitText == selected {
                 localCandidateMemory.record(composition: raw, candidate: selected, confirmedSentence: true)
             }

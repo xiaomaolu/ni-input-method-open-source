@@ -15,6 +15,34 @@ BOOL AIIMEVerifyInputSessionBridge(NSString **error) {
  puts([[[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:row options:0 error:nil] encoding:NSUTF8StringEncoding] UTF8String]);
  [s aiimeCommandNamed:@"cancelOperation:" client:c]; [s release]; [c release];
  }}
+ // A displayed native prefix should leave the rest editable, with no premature commit.
+ for (NSArray *input in @[@[@"wozailxdengni", @6], @[@"mingtianxwquyiyuan", @7]]) {
+   id<AIIMEInputSessionHandling> session=[[NSClassFromString(@"AIIMEInputSession") alloc] init];
+   AIIMEDiagnosticTextClient *client=[[AIIMEDiagnosticTextClient alloc] init];
+   NSString *keys=input[0];
+   for(NSUInteger i=0;i<keys.length;++i)
+     [session aiimeHandleEvent:AIIMEDiagnosticKeyEvent([keys substringWithRange:NSMakeRange(i,1)],0) client:client];
+   NSArray *rows=[session aiimeDiagnosticCandidatePresentation];
+   BOOL partial=NO;
+   for(NSUInteger i=0;i<rows.count;++i) {
+     NSString *w=[rows[i] componentsSeparatedByString:@"\t"].firstObject;
+     if(w.length<2 || w.length>=[input[1] unsignedIntegerValue] ||
+        [w rangeOfCharacterFromSet:[NSCharacterSet characterSetWithRange:NSMakeRange(0x3400,0x9fff-0x3400+1)].invertedSet].location!=NSNotFound) continue;
+     NSString *digit=[NSString stringWithFormat:@"%lu",(unsigned long)i+1];
+     [session aiimeHandleEvent:AIIMEDiagnosticKeyEvent(digit,0) client:client];
+     partial=[client.markedText hasPrefix:w] && client.markedText.length>w.length &&
+             !client.insertedText.length && [session aiimeDiagnosticCandidatePresentation].count>0;
+     fprintf(stderr,"PREFIX %s %s -> %s partial=%d\n",keys.UTF8String,w.UTF8String,client.markedText.UTF8String,partial);
+     if (partial) {
+       [session aiimeHandleEvent:AIIMEDiagnosticKeyEvent(@" ",0) client:client];
+       partial=!client.markedText.length && [client.insertedText hasPrefix:w] && client.insertedText.length>w.length;
+       fprintf(stderr,"PREFIX_FINAL %s committed=%d\n",keys.UTF8String,partial);
+     }
+     break;
+   }
+   [session aiimeCommandNamed:@"cancelOperation:" client:client];[session release];[client release];
+   if (!partial && NSProcessInfo.processInfo.environment[@"NI_REQUIRE_PREFIX"]) return NO;
+ }
  // Exercise visible number-key selection and durable reselection, on the
  // disposable diagnostic dictionary only. Run after all cold measurements.
  for (NSArray *pair in @[@[@"shiyanshi", @"实验室"], @[@"mingtianxwquyiyuan", @"明天下午去医院"]]) {
