@@ -26,6 +26,14 @@ public struct EnglishInputToken: Sendable, Equatable {
 /// AppKit spell checking stays in the host; normalization and key behavior live
 /// here so they can be regression-tested without InputMethodKit.
 public enum EnglishInputPolicy {
+    private static let shiftedPunctuation: [UnicodeScalar: Character] = [
+                "1": "!", "2": "@", "3": "#", "4": "$", "5": "%",
+                "6": "^", "7": "&", "8": "*", "9": "(", "0": ")",
+                "-": "_", "=": "+", "[": "{", "]": "}", "\\": "|",
+                ";": ":", "'": "\"", ",": "<", ".": ">", "/": "?",
+                "`": "~",
+            ]
+
     public static let maximumCharacterCount = 48
 
     public static func intentStrength(
@@ -177,16 +185,9 @@ public enum EnglishInputPolicy {
         guard let scalar = UnicodeScalar(rimeKey), scalar.isASCII else {
             return nil
         }
-        if shift {
-            let shifted: [UnicodeScalar: Character] = [
-                "1": "!", "2": "@", "3": "#", "4": "$", "5": "%",
-                "6": "^", "7": "&", "8": "*", "9": "(", "0": ")",
-                "-": "_", "=": "+", "[": "{", "]": "}", "\\": "|",
-                ";": ":", "'": "\"", ",": "<", ".": ">", "/": "?",
-                "`": "~",
-            ]
-            return shifted[scalar]
-        }
+        let literal = Character(String(scalar))
+        if shiftedPunctuation.values.contains(literal) { return literal }
+        if shift { return shiftedPunctuation[scalar] }
         guard isCommitPunctuation(rimeKey) else { return nil }
         return Character(String(scalar))
     }

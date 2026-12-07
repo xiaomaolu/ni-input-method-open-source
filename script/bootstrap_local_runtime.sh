@@ -3,8 +3,8 @@ set -euo pipefail
 
 # Build-time dependency only. End users download model data, never executables.
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-RUNTIME_VERSION="b10816"
-RUNTIME_SHA256="726ca8e7680203280b72029f92380aaf482e6a48ebe4a73fbe934ccc0bcf2de9"
+RUNTIME_VERSION="b12405"
+RUNTIME_SHA256="12511acba0e0e77ee717c07d1643992e3dd2bed5ee79c40817280b33f90760fe"
 RUNTIME_CACHE="$PROJECT_ROOT/.build/ni-local-runtime"
 RUNTIME_ARCHIVE="$RUNTIME_CACHE/download/llama-$RUNTIME_VERSION-bin-macos-arm64.tar.gz"
 RUNTIME_OUTPUT="$RUNTIME_CACHE/$RUNTIME_VERSION"

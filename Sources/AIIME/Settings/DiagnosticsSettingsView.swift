@@ -1,7 +1,12 @@
 import SwiftUI
+import AIIMEDiagnostics
 
 struct DiagnosticsSettingsView: View {
-    @StateObject private var model = DiagnosticsSettingsModel()
+    @StateObject private var model: DiagnosticsSettingsModel
+
+    init(model: DiagnosticsSettingsModel = DiagnosticsSettingsModel()) {
+        _model = StateObject(wrappedValue: model)
+    }
 
     var body: some View {
         SettingsPage(
@@ -27,7 +32,7 @@ struct DiagnosticsSettingsView: View {
 
             GroupBox("安全刷新") {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("重新发布已安装的输入源，并刷新 macOS 菜单栏的输入法列表。这不会重新安装、退出登录或重启 Mac。")
+                    Text("刷新 Ni 的输入源记录并重新启用；原先选中 Ni 时会恢复选择。完成后请检查系统输入菜单并试着输入。")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -47,7 +52,7 @@ struct DiagnosticsSettingsView: View {
                         .disabled(!model.canRepair)
 
                         Button("打开键盘设置…") {
-                            SettingsPlatformActions.openKeyboardSettings()
+                            SettingsPlatformActions.openInputSourceSettings()
                         }
                         .buttonStyle(.bordered)
                     }
@@ -57,7 +62,7 @@ struct DiagnosticsSettingsView: View {
                             repairMessage,
                             systemImage: model.isRepairing
                                 ? "arrow.trianglehead.2.clockwise.rotate.90"
-                                : "checkmark.circle"
+                                : (model.repairSucceeded ? "checkmark.circle" : "exclamationmark.triangle")
                         )
                         .font(.callout)
                         .foregroundStyle(.secondary)
@@ -166,13 +171,13 @@ struct DiagnosticsSettingsView: View {
     }
 
     private var summarySymbol: String {
-        model.problemCount > 0
+        model.problemCount > 0 || model.unconfirmedCount > 0
             ? "exclamationmark.triangle.fill"
             : "checkmark.shield.fill"
     }
 
     private var summaryColor: Color {
-        model.problemCount > 0 ? .orange : .green
+        model.problemCount > 0 || model.unconfirmedCount > 0 ? .orange : .green
     }
 
     private func color(for state: DiagnosticsCheckState) -> Color {
@@ -180,7 +185,30 @@ struct DiagnosticsSettingsView: View {
         case .checking: .secondary
         case .ready: .green
         case .attention: .secondary
+        case .unconfirmed: .orange
         case .problem: .orange
         }
+    }
+
+    /// Render the actual settings components with a frozen source snapshot.
+    /// No engine/network checks, refresh actions or input-source writes.
+    @MainActor static func renderDiagnosticPreview(to url: URL, snapshot: InputSourceHealthSnapshot) throws {
+        let controller = NSHostingController(rootView: DiagnosticsSettingsView(model: .preview(snapshot: snapshot))
+            .frame(width: 690, height: 700)
+            .background(Color(nsColor: .windowBackgroundColor)))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 690, height: 700),
+            styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentViewController = controller
+        window.orderFrontRegardless()
+        controller.view.layoutSubtreeIfNeeded()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+        controller.view.layoutSubtreeIfNeeded()
+        guard let bitmap = controller.view.bitmapImageRepForCachingDisplay(in: controller.view.bounds) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        controller.view.cacheDisplay(in: controller.view.bounds, to: bitmap)
+        guard let data = bitmap.representation(using: .png, properties: [:]) else { throw CocoaError(.fileWriteUnknown) }
+        try data.write(to: url, options: .atomic)
+        window.orderOut(nil)
     }
 }

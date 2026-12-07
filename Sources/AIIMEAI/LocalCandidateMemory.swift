@@ -27,7 +27,7 @@ public enum LocalCandidateMemoryError: LocalizedError, Sendable {
         case .invalidComposition:
             "请输入有效拼音或英文编码"
         case .invalidCandidate:
-            "词语不能为空、不能超过 80 个字符，也不能包含换行或制表符"
+            "词语限 80 个字符，完整邮箱限 254 个字符；不能包含换行或制表符"
         case let .invalidImportLine(line):
             "第 \(line) 行格式不正确，应至少包含“拼音”和“词语”两列"
         case .emptyImport:
@@ -50,6 +50,7 @@ public final class LocalCandidateMemoryStore: @unchecked Sendable {
         var candidate: String
         var selectionCount: Int
         var lastSelectedAt: Date
+        var sentenceChoice: Bool? = nil
         var isPinned: Bool?
 
         var pinned: Bool { isPinned ?? false }
@@ -62,7 +63,47 @@ public final class LocalCandidateMemoryStore: @unchecked Sendable {
     private let fileURL: URL
     private let maximumRecordCount: Int
     private let lock = NSLock()
-    private var records: [Record]
+    // Offsets preserve insertion order for ties. Mutations invalidate the index
+    // under the same lock as suggestions, including imports and pruning.
+    private struct LookupIndex {
+        let exact: [String: [Int]]
+        let english: [(key: String, offset: Int)]
+        let confirmedReadings: [Int: [(syllables: [String], text: String)]]
+
+        init(_ records: [Record]) {
+            var readings: [Int: [(syllables: [String], text: String)]] = [:]
+            for r in records where r.sentenceChoice == true {
+                guard let reading = r.candidate.applyingTransform(.mandarinToLatin, reverse: false) else { continue }
+                let syllables = reading.lowercased().replacingOccurrences(of: "ü", with: "v")
+                    .folding(options: .diacriticInsensitive, locale: nil)
+                    .split(whereSeparator: { $0.isWhitespace }).map(String.init)
+                // Reject uncertain pronunciations, including polyphones whose
+                // system reading disagrees with the spelling actually selected.
+                guard syllables.count >= 3, syllables.joined() == r.composition else { continue }
+                readings[syllables.count, default: []].append((syllables, r.candidate))
+            }
+            confirmedReadings = readings
+            exact = Dictionary(grouping: records.indices, by: { records[$0].composition })
+            english = records.indices.compactMap { i in
+                PersonalCompletionToken.isLearnable(records[i].candidate)
+                    ? (records[i].candidateKey, i) : nil
+            }.sorted { $0.0 < $1.0 }
+        }
+
+        func addPrefix(_ prefix: String, to matches: inout Set<Int>) {
+            var low = 0, high = english.count
+            while low < high {
+                let mid = low + (high - low) / 2
+                if english[mid].key < prefix { low = mid + 1 } else { high = mid }
+            }
+            while low < english.count && english[low].key.hasPrefix(prefix) {
+                matches.insert(english[low].offset)
+                low += 1
+            }
+        }
+    }
+    private var lookup: LookupIndex?
+    private var records: [Record] { didSet { lookup = nil } }
 
     public init(fileURL: URL, maximumRecordCount: Int = 2_000) {
         self.fileURL = fileURL
@@ -88,13 +129,28 @@ public final class LocalCandidateMemoryStore: @unchecked Sendable {
         let maximum = max(limit, 0)
         guard !compositionKey.isEmpty, maximum > 0 else { return [] }
 
+        let prefixKey = composition.trimmingCharacters(in: .whitespacesAndNewlines)
+            .folding(options: [.caseInsensitive, .widthInsensitive], locale: nil)
+            .lowercased().replacingOccurrences(of: " ", with: "")
+        let allowsPrefix = prefixKey.count >= 3 && prefixKey.unicodeScalars.allSatisfy {
+            $0.isASCII && (CharacterSet.alphanumerics.contains($0) || "._+-@'".unicodeScalars.contains($0))
+        }
         lock.lock()
-        let matches = records
-            .filter {
-                $0.composition == compositionKey
-                    && ($0.pinned || $0.selectionCount >= threshold)
+        if lookup == nil { lookup = LookupIndex(records) }
+        guard let lookup else { lock.unlock(); return [] }
+        var offsets = Set(lookup.exact[compositionKey] ?? [])
+        if allowsPrefix {
+            lookup.addPrefix(prefixKey, to: &offsets)
+            if prefixKey != compositionKey && !prefixKey.contains("@") && !prefixKey.contains(".") {
+                lookup.addPrefix(compositionKey, to: &offsets)
             }
+        }
+        let matches = offsets.sorted().map { records[$0] }
+            .filter { $0.pinned || $0.selectionCount >= threshold }
             .sorted {
+                let leftExact = $0.composition == compositionKey
+                let rightExact = $1.composition == compositionKey
+                if leftExact != rightExact { return leftExact }
                 let leftScore = Self.rankScore(
                     for: $0,
                     threshold: threshold,
@@ -153,9 +209,44 @@ public final class LocalCandidateMemoryStore: @unchecked Sendable {
             .map(Self.entry(from:))
     }
 
+    public func confirmedSentence(for composition: String) -> String? {
+        let key = Self.compositionKey(composition)
+        lock.lock()
+        defer { lock.unlock() }
+        if lookup == nil { lookup = LookupIndex(records) }
+        return lookup?.exact[key]?.first(where: { records[$0].sentenceChoice == true }).map { records[$0].candidate }
+    }
+
+    public static func mixedSyllables(_ preedit: String) -> [String]? {
+        let parts = preedit.lowercased().split(whereSeparator: { $0 == " " || $0 == "'" }).map(String.init)
+        guard parts.count >= 3, parts.allSatisfy({ !$0.isEmpty && $0.utf8.allSatisfy { (97...122).contains($0) } }),
+              parts.contains(where: isInitial), parts.contains(where: { !isInitial($0) && $0.count >= 2 }) else { return nil }
+        return parts
+    }
+
+    private static func isInitial(_ s: String) -> Bool {
+        ["zh", "ch", "sh"].contains(s) || (s.count == 1 && "bpmfdtnlgkhjqxrzcsyw".contains(s))
+    }
+
+    public func confirmedMixedSentence(for parts: [String]) -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        if lookup == nil { lookup = LookupIndex(records) }
+        var result: String?
+        for row in lookup?.confirmedReadings[parts.count] ?? [] {
+            guard zip(parts, row.syllables).allSatisfy({ key, syllable in
+                key == syllable || (Self.isInitial(key) && syllable.hasPrefix(key))
+            }) else { continue }
+            if let result, result != row.text { return nil }
+            result = row.text
+        }
+        return result
+    }
+
     public func record(
         composition: String,
         candidate: String,
+        confirmedSentence: Bool = false,
         now: Date = Date()
     ) {
         guard
@@ -188,6 +279,11 @@ public final class LocalCandidateMemoryStore: @unchecked Sendable {
                 lastSelectedAt: now,
                 isPinned: false
             ))
+        }
+        if confirmedSentence {
+            for i in records.indices where records[i].composition == normalized.composition {
+                records[i].sentenceChoice = records[i].candidateKey == normalized.candidateKey ? true : nil
+            }
         }
         trimRecordsIfNeeded()
         let snapshot = records
@@ -453,7 +549,8 @@ public final class LocalCandidateMemoryStore: @unchecked Sendable {
         candidate: String
     ) {
         let composition = compositionKey(composition)
-        guard !composition.isEmpty, composition.count <= 120 else {
+        let maximumCompositionLength = PersonalCompletionToken.isEmail(candidate) ? 254 : 120
+        guard !composition.isEmpty, composition.count <= maximumCompositionLength else {
             throw LocalCandidateMemoryError.invalidComposition
         }
         let candidate = candidate.trimmingCharacters(
@@ -462,7 +559,7 @@ public final class LocalCandidateMemoryStore: @unchecked Sendable {
         let candidateKey = candidateKey(candidate)
         guard
             !candidateKey.isEmpty,
-            candidate.count <= 80,
+            (candidate.count <= 80 || PersonalCompletionToken.isEmail(candidate)),
             !candidate.contains("\t"),
             candidate.rangeOfCharacter(from: .newlines) == nil
         else {

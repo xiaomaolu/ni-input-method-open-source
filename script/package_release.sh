@@ -29,7 +29,7 @@ LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchS
 unregister_release_work_copies() {
     while IFS= read -r staged_copy; do
         "$LSREGISTER" -u "$staged_copy" >/dev/null 2>&1 || true
-    done < <(find "$WORK_ROOT" -type d -name "$APP_NAME.app" -prune -print 2>/dev/null)
+    done < <(find "$WORK_ROOT" -type d \( -name "$APP_NAME.app" -o -name "Ni输入法.app" \) -prune -print 2>/dev/null)
 }
 
 cleanup_release_work() {
@@ -58,6 +58,8 @@ AIIME_SIGNING_IDENTITY="$developer_id_identity" \
 AIIME_STAGE_ROOT="$STAGE_ROOT" \
 AIIME_BUILD_IDENTIFIER="$BUILD_IDENTIFIER" \
     "$PROJECT_ROOT/script/build_and_run.sh" --stage-only
+bash "$PROJECT_ROOT/script/build_menu_bar.sh" "$STAGE_ROOT" "$developer_id_identity" "$BUILD_IDENTIFIER"
+python3 "$PROJECT_ROOT/script/verify_menu_bar_runtime.py" "$STAGE_ROOT/Ni输入法.app"
 unregister_release_work_copies
 
 # Static panel diagnostics cannot catch application-level hidden launches.
@@ -79,6 +81,7 @@ mkdir -p \
     "$RELEASE_ROOT" \
     "$PAYLOAD_ROOT/Library/Input Methods" \
     "$PAYLOAD_ROOT/Library/LaunchAgents" \
+    "$PAYLOAD_ROOT/Applications" \
     "$DMG_SOURCE"
 
 # Build a complete destination-root payload. The explicit component policy
@@ -86,16 +89,28 @@ mkdir -p \
 # migrated input method under AIIME.localized/AIIME.app where TIS cannot see it.
 ditto --norsrc "$STAGED_APP" \
     "$PAYLOAD_ROOT/Library/Input Methods/$APP_NAME.app"
+ditto --norsrc "$STAGE_ROOT/Ni输入法.app" "$PAYLOAD_ROOT/Applications/Ni输入法.app"
 install -m 644 \
     "$PROJECT_ROOT/resources/com.bluuemp.inputmethod.aiime.registration.plist" \
     "$PAYLOAD_ROOT/Library/LaunchAgents/com.bluuemp.inputmethod.aiime.registration.plist"
 unregister_release_work_copies
 
+# Snapshot the pre-upgrade state even when the old release has no companion.
+INSTALLER_SCRIPTS="$WORK_ROOT/installer-scripts"
+mkdir -p "$INSTALLER_SCRIPTS"
+cp "$PROJECT_ROOT/resources/installer-scripts/"* "$INSTALLER_SCRIPTS/"
+install -m 755 "$STAGE_ROOT/Ni输入法.app/Contents/MacOS/NiMenuBar" "$INSTALLER_SCRIPTS/NiInputSourceSnapshot"
+# A bundle executable's signature binds bundle resources. Re-sign this
+# standalone copy so Installer Scripts can be notarized independently.
+codesign --force --sign "$developer_id_identity" --identifier com.bluuemp.ni.snapshot \
+    --options runtime --timestamp "$INSTALLER_SCRIPTS/NiInputSourceSnapshot"
+codesign --verify --strict "$INSTALLER_SCRIPTS/NiInputSourceSnapshot"
+
 pkgbuild \
     --root "$PAYLOAD_ROOT" \
     --component-plist "$PROJECT_ROOT/resources/AIIME-component.plist" \
     --install-location "/" \
-    --scripts "$PROJECT_ROOT/resources/installer-scripts" \
+    --scripts "$INSTALLER_SCRIPTS" \
     --identifier "$PACKAGE_IDENTIFIER" \
     --version "$VERSION" \
     "$COMPONENT_PACKAGE_PATH"
@@ -117,7 +132,15 @@ EXPECTED_REGISTRATION_AGENT="$PACKAGE_EXPANSION/Payload/Library/LaunchAgents/com
 "$LSREGISTER" -u "$EXPECTED_PAYLOAD" >/dev/null 2>&1 || true
 
 grep -Fq 'install-location="/"' "$PACKAGE_INFO"
-grep -Fq 'path="./Library/Input Methods/AIIME.app"' "$PACKAGE_INFO"
+# PackageKit must preserve the installed IME directory, including its file ID.
+# A normal payload creates it on fresh installs and updates its files in place.
+python3 - "$PACKAGE_INFO" <<'PYXML'
+import sys, xml.etree.ElementTree as ET
+root = ET.parse(sys.argv[1]).getroot()
+for bundle in root.iter("bundle"):
+    if bundle.get("id") == "com.bluuemp.inputmethod.aiime" or "Library/Input Methods/" in bundle.get("path", ""):
+        sys.exit("The input method must not be a PackageKit replacement bundle")
+PYXML
 if ! grep -Fq '<strict-identifier/>' "$PACKAGE_INFO"; then
     echo "Package verification failed: strict bundle-ID matching is enabled." >&2
     exit 1
@@ -129,6 +152,12 @@ fi
 test -x "$EXPECTED_PAYLOAD/Contents/MacOS/$APP_NAME"
 test -x "$EXPECTED_PAYLOAD/Contents/Helpers/NiLocalModelHost"
 test -x "$EXPECTED_PAYLOAD/Contents/Helpers/LocalAI/llama-server"
+test -x "$EXPECTED_PAYLOAD/Contents/Helpers/LocalAI/NiOpusRuntime"
+test -f "$EXPECTED_PAYLOAD/Contents/Helpers/LocalAI/libonnxruntime.1.32.0.dylib"
+test -f "$EXPECTED_PAYLOAD/Contents/Resources/OPUS-NOTICES.txt"
+test -f "$EXPECTED_PAYLOAD/Contents/Resources/PLaMo-LICENSE.txt"
+codesign --verify --strict "$EXPECTED_PAYLOAD/Contents/Helpers/LocalAI/NiOpusRuntime"
+codesign --verify --strict "$EXPECTED_PAYLOAD/Contents/Helpers/LocalAI/libonnxruntime.1.32.0.dylib"
 test -f "$EXPECTED_PAYLOAD/Contents/Resources/LocalModels-LICENSE.txt"
 codesign --verify --strict "$EXPECTED_PAYLOAD/Contents/Helpers/NiLocalModelHost"
 codesign --verify --strict "$EXPECTED_PAYLOAD/Contents/Helpers/LocalAI/llama-server"
@@ -137,13 +166,21 @@ plutil -lint "$EXPECTED_REGISTRATION_AGENT"
 [[ "$(plutil -extract Label raw "$EXPECTED_REGISTRATION_AGENT")" \
     == "com.bluuemp.inputmethod.aiime.registration" ]]
 [[ "$(plutil -extract ProgramArguments.0 raw "$EXPECTED_REGISTRATION_AGENT")" \
-    == "/Library/Input Methods/AIIME.app/Contents/MacOS/AIIME" ]]
+    == "/Applications/Ni输入法.app/Contents/MacOS/NiMenuBar" ]]
 [[ "$(plutil -extract ProgramArguments.1 raw "$EXPECTED_REGISTRATION_AGENT")" \
-    == "--ensure-input-source-registration" ]]
-lipo "$EXPECTED_PAYLOAD/Contents/MacOS/$APP_NAME" \
-    -verify_arch arm64 x86_64
-lipo "$EXPECTED_PAYLOAD/Contents/Frameworks/librime.1.dylib" \
-    -verify_arch arm64 x86_64
+    == "--login" ]]
+EXPECTED_MENU="$PACKAGE_EXPANSION/Payload/Applications/Ni输入法.app"
+test -x "$EXPECTED_MENU/Contents/MacOS/NiMenuBar"
+codesign --verify --deep --strict "$EXPECTED_MENU"
+[[ "$(plutil -extract CFBundleIdentifier raw "$EXPECTED_MENU/Contents/Info.plist")" == "com.bluuemp.ni.menubar" ]]
+! plutil -extract TISInputSourceID raw "$EXPECTED_MENU/Contents/Info.plist" >/dev/null 2>&1
+for arch in arm64 x86_64; do
+    lipo "$EXPECTED_MENU/Contents/MacOS/NiMenuBar" -verify_arch "$arch"
+done
+lipo "$EXPECTED_PAYLOAD/Contents/MacOS/$APP_NAME" -verify_arch arm64
+lipo "$EXPECTED_PAYLOAD/Contents/MacOS/$APP_NAME" -verify_arch x86_64
+lipo "$EXPECTED_PAYLOAD/Contents/Frameworks/librime.1.dylib" -verify_arch arm64
+lipo "$EXPECTED_PAYLOAD/Contents/Frameworks/librime.1.dylib" -verify_arch x86_64
 test -f "$EXPECTED_PAYLOAD/Contents/Frameworks/Sparkle.framework/Versions/B/Sparkle"
 test -f "$EXPECTED_PAYLOAD/Contents/Resources/Assets.car"
 test -f "$EXPECTED_PAYLOAD/Contents/Resources/AIIMEAppIcon.icns"
@@ -200,7 +237,7 @@ ASSET_CATALOG_INFO="$WORK_ROOT/asset-catalog-info.json"
 grep -Fq '"Name" : "AIIMEAppIcon"' "$ASSET_CATALOG_INFO"
 codesign --verify --deep --strict "$EXPECTED_PAYLOAD"
 bash "$PROJECT_ROOT/script/run_isolated_app_diagnostics.sh" "$EXPECTED_PAYLOAD" \
-    --diagnose-engine --diagnose-session --diagnose-settings --diagnose-updater
+    --diagnose-engine --diagnose-session --diagnose-personal-completion --diagnose-settings --diagnose-updater --diagnose-input-source-health
 BINARY_STRINGS="$WORK_ROOT/$APP_NAME-binary.strings"
 strings "$EXPECTED_PAYLOAD/Contents/MacOS/$APP_NAME" > "$BINARY_STRINGS"
 grep -Fq 'handleEvent:client:' "$BINARY_STRINGS"
@@ -218,9 +255,8 @@ echo "Verified package destination: /Library/Input Methods/$APP_NAME.app"
 rm -rf "$PACKAGE_EXPANSION"
 unregister_release_work_copies
 
-# postinstall reconciles registration in the active GUI session, preserves an
-# existing disabled mode, and starts the canonical bundle without restarting
-# system input services. Never end the user's entire login session.
+# postinstall starts only the separate menu companion; PackageKit registers
+# the IME. Never switch input sources or end the user's login session.
 sed "s/__VERSION__/$VERSION/g" \
     "$PROJECT_ROOT/resources/AIIME-Distribution.xml" \
     > "$DISTRIBUTION_PATH"
@@ -258,6 +294,7 @@ cp "$PROJECT_ROOT/resources/DMG-README.txt" \
 
 rm -f "$DMG_PATH"
 hdiutil create \
+    -size "$(( $(du -sm "$DMG_SOURCE" | cut -f1) + 64 ))m" -fs HFS+ \
     -volname "$DISPLAY_NAME $VERSION$ARTIFACT_SUFFIX" \
     -srcfolder "$DMG_SOURCE" \
     -format UDZO \

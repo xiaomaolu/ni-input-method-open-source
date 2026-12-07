@@ -21,4 +21,8 @@ FOUNDATION_EXPORT BOOL AIIMEPerformTextInputCommand(
     SEL command
 );
 
+FOUNDATION_EXPORT BOOL AIIMEVerifyPersonalCompletionBridge(
+    NSString *_Nullable *_Nullable errorMessage
+);
+
 NS_ASSUME_NONNULL_END

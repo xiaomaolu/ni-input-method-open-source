@@ -53,6 +53,7 @@ struct PrivacySettingsView: View {
                     Label("Shift + Tab 仅发送当前待翻译文本", systemImage: "character.book.closed")
                     Label("AI 翻译仅合并发送当前页仍缺少释义的候选", systemImage: "text.badge.checkmark")
                     Label("API Key 使用 macOS 钥匙串保存", systemImage: "key")
+                    Label("单独启用 Jev 审核后，会向 TypeSafe 发送拼音、本地候选和新 AI 候选；可选择附带光标前最多 40 字", systemImage: "checkmark.shield")
                     Label("证券名称在本机识别；只有开启联网行情后才发送证券代码", systemImage: "chart.line.uptrend.xyaxis")
                     Label("诊断日志不记录输入正文、候选内容或 API Key", systemImage: "doc.text.magnifyingglass")
                     }

@@ -57,6 +57,10 @@ final class CandidateWindowController {
     private static let recoveryCooldown: TimeInterval = 2
 
     private let ownerIdentifier = UUID()
+    private var compositionAnchor: NSRect?
+    private var compositionExtent = NSSize.zero
+    private var anchorScreen: NSRect?
+
 
     private var panel: NSPanel { Self.sharedSurface.panel }
     private var candidateView: CandidateContentView {
@@ -150,6 +154,9 @@ final class CandidateWindowController {
     func show(
         preedit: String,
         items: [CandidateDisplayItem],
+        expandCompact: (() -> Void)? = nil,
+        gridColumns: Int = 0,
+        reserveGlossLine: Bool = false,
         highlightedIndex: Int,
         caretRect: NSRect,
         showNumbersOverride: Bool? = nil,
@@ -163,9 +170,17 @@ final class CandidateWindowController {
             return
         }
 
+        if Self.activeOwnerIdentifier != ownerIdentifier || (candidateView.expandCompact == nil) != (expandCompact == nil) || candidateView.gridColumns != gridColumns ||
+            candidateView.reserveGlossLine != reserveGlossLine {
+            compositionAnchor = nil
+            compositionExtent = .zero
+        }
         Self.activeOwnerIdentifier = ownerIdentifier
         candidateView.onBeginInteraction = interactionBegan
 
+        candidateView.expandCompact = expandCompact
+        candidateView.gridColumns = gridColumns
+        candidateView.reserveGlossLine = reserveGlossLine
         let settings = AIIMEPreferences.candidateSnapshot
         let firstPresentation = renderAndPresent(
             preedit: preedit,
@@ -197,6 +212,9 @@ final class CandidateWindowController {
             )
             Self.rebuildSharedSurface(reason: "presentation-failed")
             candidateView.onBeginInteraction = interactionBegan
+            candidateView.expandCompact = expandCompact
+        candidateView.gridColumns = gridColumns
+        candidateView.reserveGlossLine = reserveGlossLine
             let retry = renderAndPresent(
                 preedit: preedit,
                 items: items,
@@ -278,7 +296,18 @@ final class CandidateWindowController {
         configureSurface(settings)
         candidateView.onCommitCandidate = candidateAction
         candidateView.onCommitTranslation = translationAction
-        let contentSize = candidateView.update(
+        // Many editors supply a valid line rectangle with a zero-width caret.
+        let validCaret = caretRect.height > 0 && caretRect.origin.x.isFinite && caretRect.origin.y.isFinite
+        let caret = validCaret ? caretRect : compositionAnchor ?? NSRect(origin: NSEvent.mouseLocation, size: .zero)
+        let display = NSScreen.screens.first { $0.frame.contains(caret.origin) } ?? NSScreen.main
+        if compositionAnchor == nil || anchorScreen != display?.visibleFrame ||
+            abs(caret.minY - (compositionAnchor?.minY ?? caret.minY)) > 2 {
+            compositionAnchor = caret
+            compositionExtent = .zero
+            anchorScreen = display?.visibleFrame
+        }
+        candidateView.rowWidthLimit = min(960, (display?.visibleFrame.width ?? 972) - 12)
+        let measured = candidateView.update(
             preedit: preedit,
             items: items,
             highlightedIndex: highlightedIndex,
@@ -286,14 +315,13 @@ final class CandidateWindowController {
             showNumbersOverride: showNumbersOverride,
             actionHint: actionHint
         )
-        let origin = windowOrigin(
-            contentSize: contentSize,
-            caretRect: caretRect
-        )
-        panel.setFrame(
-            NSRect(origin: origin, size: contentSize),
-            display: true
-        )
+        let contentSize = NSSize(width: max(measured.width, compositionExtent.width),
+                                 height: max(measured.height, compositionExtent.height))
+        compositionExtent = contentSize
+        let origin = windowOrigin(contentSize: contentSize, caretRect: compositionAnchor ?? caret)
+        let target = NSRect(origin: origin, size: contentSize)
+        if panel.frame != target { panel.setFrame(target, display: true) }
+        candidateView.frame = NSRect(origin: .zero, size: contentSize)
         return (origin, orderFrontWithCompatibilityFallback())
     }
 
@@ -316,8 +344,11 @@ final class CandidateWindowController {
         // A stale IMK session can be deactivated after a newer editor already
         // owns the shared panel. It must not hide the active editor's window.
         guard Self.activeOwnerIdentifier == ownerIdentifier else { return }
+        compositionAnchor = nil
+        compositionExtent = .zero
         let wasVisible = panel.isVisible
         let windowNumber = panel.windowNumber
+        candidateView.expandCompact = nil
         candidateView.onCommitCandidate = nil
         candidateView.onCommitTranslation = nil
         candidateView.onBeginInteraction = nil
@@ -490,6 +521,14 @@ final class CandidateWindowController {
                 nextPageKey: "="
             )
         )
+        view.rowWidthLimit = 540
+        let sentences = Array(repeating: CandidateDisplayItem(text: "明天下午我们一起去图书馆看书",
+            comment: "We will go to the library together tomorrow afternoon."), count: 9)
+        let multi = view.update(preedit: "ming tian x w", items: sentences, highlightedIndex: 0,
+            settings: CandidatePreferencesSnapshot(count: 9, fontSize: 18, layout: .horizontal,
+                appearance: .system, showPreedit: true, showNumbers: true, panelOpacity: 1,
+                previousPageKey: "-", nextPageKey: "="))
+        guard multi.width <= 540, view.diagnosticWholeHorizontalTitles else { return false }
         return horizontal.width > vertical.width
             && vertical.height > horizontal.height
             && horizontal.width >= 220
@@ -713,14 +752,36 @@ final class CandidateWindowController {
         )
     }
 
-    static func renderDiagnosticPreview(to url: URL, longTranslation: Bool = false) throws {
+    static func renderDiagnosticPreview(to url: URL, longTranslation: Bool = false,
+                                        pendingTranslation: Bool = false, personalCompletion: Bool = false, crowded: Bool = false) throws {
         let view = CandidateContentView()
+        var completionItems: [CandidateDisplayItem]?
+        if personalCompletion {
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let store = LocalCandidateMemoryStore(fileURL: directory.appendingPathComponent("preview.json"))
+            for (index, value) in ["bluue", "bluue@example.com", "bluueye"].enumerated() {
+                try store.addPersonalEntry(composition: value, candidate: value,
+                    now: Date(timeIntervalSince1970: Double(3 - index)))
+            }
+            completionItems = store.suggestions(for: "bluu", limit: 3).map {
+                CandidateDisplayItem(text: $0, comment: nil, allowsTranslationAction: false)
+            } + [CandidateDisplayItem(text: "bluu", comment: "原样输入", allowsTranslationAction: false)]
+        }
+        if crowded {
+            completionItems = ["是", "时", "事", "屎", "shi@example.com",
+                "shi.personal.correspondence@international.example.com",
+                "shi.business.correspondence@international.example.net", "十", "shi"].map {
+                CandidateDisplayItem(text: $0, comment: $0.contains("@") ? "邮箱" : nil)
+            }
+        }
         let size = view.update(
-            preedit: "ce shi",
-            items: [
+            preedit: crowded ? "shi" : personalCompletion ? "bluu" : "ce shi",
+            items: completionItems ?? [
                 CandidateDisplayItem(
                     text: "测试",
-                    comment: "test · examination · trial"
+                    comment: pendingTranslation ? "翻译中…" : "test · examination · trial",
+                    allowsTranslationAction: !pendingTranslation
                 ),
                 CandidateDisplayItem(
                     text: longTranslation ? "明天请把文件发给同事" : "测试一下",
@@ -742,7 +803,7 @@ final class CandidateWindowController {
             ],
             highlightedIndex: 0,
             settings: CandidatePreferencesSnapshot(
-                count: 5,
+                count: crowded ? 9 : 5,
                 fontSize: 24,
                 layout: longTranslation ? .vertical : .horizontal,
                 appearance: .system,
@@ -790,15 +851,8 @@ final class CandidateWindowController {
     }
 
     private func windowOrigin(contentSize: NSSize, caretRect: NSRect) -> NSPoint {
-        let anchorRect: NSRect
-        if caretRect.isEmpty || caretRect.origin.x.isNaN || caretRect.origin.y.isNaN {
-            anchorRect = NSRect(origin: NSEvent.mouseLocation, size: .zero)
-        } else {
-            anchorRect = caretRect
-        }
-
-        let screen = NSScreen.screens.first { $0.frame.intersects(anchorRect) }
-            ?? NSScreen.main
+        let anchorRect = caretRect
+        let screen = NSScreen.screens.first { $0.frame.contains(anchorRect.origin) } ?? NSScreen.main
         let visibleFrame = screen?.visibleFrame
             ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
 
@@ -825,6 +879,8 @@ private final class CandidateContentView: NSView {
     private var actionHint: String?
     private var highlightedIndex = 0
     private var hoveredCandidateIndex: Int?
+    var rowWidthLimit: CGFloat = 960
+    private var wrappedTitleHeights: [CGFloat] = []
     private var candidateFrames: [NSRect] = []
     private var commentPlacements: [CandidateCommentPlacement] = []
     private var candidateTrackingArea: NSTrackingArea?
@@ -847,6 +903,12 @@ private final class CandidateContentView: NSView {
         nextPageKey: "="
     )
 
+    var expandCompact: (() -> Void)?
+    private var compact: Bool { expandCompact != nil && gridColumns == 0 && settings.layout == .horizontal }
+    private var moreRect = NSRect.zero
+    private var glossRect = NSRect.zero
+    var reserveGlossLine = false
+    var gridColumns = 0
     private let horizontalPadding: CGFloat = 12
     private let verticalPadding: CGFloat = 9
     private let candidateGap: CGFloat = 5
@@ -888,7 +950,8 @@ private final class CandidateContentView: NSView {
 
     override func resetCursorRects() {
         super.resetCursorRects()
-        for index in candidateFrames.indices {
+        if compact { addCursorRect(moreRect, cursor: .pointingHand) }
+        for index in candidateFrames.indices where !candidateFrames[index].isEmpty {
             addCursorRect(candidateFrames[index], cursor: .arrow)
             if actionableTranslation(for: items[index]) != nil {
                 addCursorRect(
@@ -946,15 +1009,18 @@ private final class CandidateContentView: NSView {
 
     @discardableResult
     private func handleClick(at point: NSPoint) -> Bool {
+        if compact && moreRect.contains(point) { expandCompact?(); return true }
+        if compact && glossRect.contains(point), items.indices.contains(highlightedIndex),
+           let translation = actionableTranslation(for: items[highlightedIndex]) {
+            onCommitTranslation?(highlightedIndex, translation); return true
+        }
         guard
-            let index = candidateFrames.indices.first(where: {
-                candidateFrames[$0].contains(point)
-            })
+            let index = candidateFrames.indices.first(where: { candidateFrames[$0].contains(point) })
         else {
             return false
         }
         if
-            translationButtonFrame(for: index).contains(point),
+            !compact, translationButtonFrame(for: index).contains(point),
             let translation = actionableTranslation(for: items[index])
         {
             onCommitTranslation?(index, translation)
@@ -1061,33 +1127,19 @@ private final class CandidateContentView: NSView {
             contextMenuCandidateIndex = nil
             contextMenuTranslation = nil
         }
-        let translationCharacterLimit: Int
-        if settings.layout == .horizontal {
-            switch items.count {
-            case 0...5:
-                translationCharacterLimit = 24
-            case 6...7:
-                translationCharacterLimit = 18
-            default:
-                translationCharacterLimit = 14
-            }
-        } else {
-            translationCharacterLimit = 40
-        }
+        // Let the final cell bounds clip the gloss. A wide sentence should
+        // not inherit a fourteen-character limit just because nine items exist.
+        let translationCharacterLimit = settings.layout == .horizontal ? 512 : 40
         self.items = items.map { item in
             let compactComment = TranslationDisplayFormatter.summary(
                 item.comment,
+                source: item.text,
                 maximumMeanings: settings.translationMeaningCount,
                 maximumCharacters: translationCharacterLimit
             )
             return CandidateDisplayItem(
                 text: item.text,
-                comment: settings.layout == .horizontal
-                    ? compactComment?.replacingOccurrences(
-                        of: " · ",
-                        with: "\n"
-                    )
-                    : compactComment,
+                comment: compactComment?.split(whereSeparator: { $0.isNewline }).joined(separator: " "),
                 badge: item.badge,
                 allowsTranslationAction: item.allowsTranslationAction,
                 fullTranslation: item.fullTranslation
@@ -1121,7 +1173,7 @@ private final class CandidateContentView: NSView {
         let baseCandidateHeight = max(30, settings.fontSize + 14)
         let primaryWidths = self.items.enumerated().map { index, item in
             let numberWidth = candidateNumber(index: index).map {
-                ($0 as NSString).size(withAttributes: attributes).width + 8
+                ($0 as NSString).size(withAttributes: numberAttributes(highlighted: false)).width + 5
             } ?? 0
             let badgeWidth = item.badge == nil ? 0 : badgeSide + 6
             let titleWidth = (item.text as NSString)
@@ -1132,6 +1184,9 @@ private final class CandidateContentView: NSView {
             measuredInlineCommentSize(item.comment)
         }
         commentPlacements = self.items.enumerated().map { index, item in
+            if reserveGlossLine {
+                return settings.layout == .horizontal || item.text.count >= 7 ? .below : .inline
+            }
             guard inlineCommentSizes[index].height > 0 else { return .none }
             if settings.layout == .horizontal {
                 return .below
@@ -1166,7 +1221,10 @@ private final class CandidateContentView: NSView {
             case .none:
                 contentWidth = primaryWidths[index]
             case .below:
-                contentWidth = max(primaryWidths[index], commentWidth)
+                let prefix = candidateNumber(index: index).map {
+                    ($0 as NSString).size(withAttributes: numberAttributes(highlighted: false)).width + 5
+                } ?? 0
+                contentWidth = max(primaryWidths[index], commentWidth + (settings.layout == .horizontal ? prefix + (item.badge == nil ? 0 : badgeSide + 6) : 0))
             case .inline:
                 contentWidth = primaryWidths[index] + commentWidth + 10
             }
@@ -1178,21 +1236,107 @@ private final class CandidateContentView: NSView {
 
         let candidateWidth: CGFloat
         let candidateBottom: CGFloat
-        switch settings.layout {
-        case .horizontal:
-            var x = horizontalPadding
-            candidateFrames = measuredWidths.enumerated().map { index, width in
-                defer { x += width + candidateGap }
-                return NSRect(
-                    x: x,
-                    y: candidateTop,
-                    width: width,
-                    height: candidateHeights[index]
-                )
+        moreRect = .zero
+        glossRect = .zero
+        if compact {
+            let limit = max(60, min(rowWidthLimit, 460) - 2 * horizontalPadding - 24)
+            let selected = max(0, self.highlightedIndex)
+            var start = 0
+            func rangeEnd(_ start: Int) -> Int {
+                var used: CGFloat = 0
+                var end = start
+                while end < min(start + settings.count, primaryWidths.count) {
+                    let width = min(limit, ceil(primaryWidths[end]) + 8)
+                    if end > start && used + width > limit { break }
+                    used += width + 2
+                    end += 1
+                }
+                return end
             }
-            candidateWidth = max(220, x - candidateGap + horizontalPadding)
-            candidateBottom = candidateTop
-                + (candidateHeights.max() ?? baseCandidateHeight)
+            while start < primaryWidths.count && rangeEnd(start) <= selected { start = rangeEnd(start) }
+            let end = rangeEnd(start)
+            candidateFrames = Array(repeating: .zero, count: items.count)
+            wrappedTitleHeights = Array(repeating: 0, count: items.count)
+            var x = horizontalPadding
+            var height = baseCandidateHeight
+            for i in start..<end {
+                let width = min(limit, ceil(primaryWidths[i]) + 8)
+                if primaryWidths[i] + 8 > width {
+                    let title = self.items[i].text as NSString
+                    let prefix = primaryWidths[i] - title.size(withAttributes: attributes).width
+                    let h = ceil(title.boundingRect(with: NSSize(width: max(1,width-prefix-8),height: .greatestFiniteMagnitude),
+                        options: [.usesLineFragmentOrigin,.usesFontLeading], attributes: wrappingTitle(attributes)).height)
+                    wrappedTitleHeights[i] = h
+                    height = max(height,h+10)
+                }
+                candidateFrames[i] = NSRect(x:x,y:candidateTop,width:width,height:height)
+                x += width + 2
+            }
+            moreRect = NSRect(x:x,y:candidateTop,width:22,height:baseCandidateHeight)
+            candidateWidth = moreRect.maxX + horizontalPadding
+            let showGloss = reserveGlossLine || self.items.contains { $0.comment != nil }
+            glossRect = NSRect(x:horizontalPadding+4,y:candidateTop+height+2,
+                width:max(1,candidateWidth-2*horizontalPadding-8),height:showGloss ? glossLineHeight : 0)
+            candidateBottom = showGloss ? glossRect.maxY : candidateTop + height
+        } else if gridColumns > 0 {
+            let width = min(max(64, ceil(measuredWidths.max() ?? 90)), max(44, (rowWidthLimit - 2 * horizontalPadding - CGFloat(gridColumns - 1) * candidateGap) / CGFloat(gridColumns)))
+            let height = ceil(primaryLineHeight) + 14
+            wrappedTitleHeights = Array(repeating: 0, count: items.count)
+            candidateFrames = items.indices.map { i in
+                NSRect(x: horizontalPadding + CGFloat(i % gridColumns) * (width + candidateGap),
+                       y: candidateTop + CGFloat(i / gridColumns) * (height + candidateGap), width: width, height: height)
+            }
+            candidateWidth = 2 * horizontalPadding + CGFloat(gridColumns) * (width + candidateGap) - candidateGap
+            candidateBottom = candidateFrames.last?.maxY ?? candidateTop
+        } else { switch settings.layout {
+        case .horizontal:
+            let budget = max(80, rowWidthLimit - 2 * horizontalPadding)
+            let minimum = primaryWidths.enumerated().map { i, w in
+                min(budget, max(48, ceil(w) + 20 + translationActionReserve(for: self.items[i])))
+            }
+            wrappedTitleHeights = Array(repeating: 0, count: items.count)
+            candidateFrames = []
+            var start = 0, y = candidateTop, widest: CGFloat = 0
+            while start < minimum.count {
+                var end = start + 1, used = minimum[start]
+                while end < minimum.count && used + candidateGap + minimum[end] <= budget {
+                    used += candidateGap + minimum[end]
+                    end += 1
+                }
+                var extra = budget - used
+                var widths = Array(minimum[start..<end])
+                // Allocate optional gloss width only after every title in this row fits.
+                let order = (start..<end).sorted {
+                    measuredWidths[$0] - minimum[$0] < measuredWidths[$1] - minimum[$1]
+                }
+                for (position, i) in order.enumerated() {
+                    let add = min(max(0, measuredWidths[i] - minimum[i]), floor(extra / CGFloat(order.count - position)))
+                    widths[i - start] += add
+                    extra -= add
+                }
+                var x = horizontalPadding, rowHeight: CGFloat = 0
+                for i in start..<end {
+                    let width = widths[i - start]
+                    var height = candidateHeights[i]
+                    if primaryWidths[i] + 18 + translationActionReserve(for: self.items[i]) > width {
+                        let title = self.items[i].text as NSString
+                        let prefix = primaryWidths[i] - title.size(withAttributes: attributes).width
+                        let textWidth = max(1, width - prefix - 18 - translationActionReserve(for: self.items[i]))
+                        let h = ceil(title.boundingRect(with: NSSize(width: textWidth, height: .greatestFiniteMagnitude),
+                            options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: wrappingTitle(attributes)).height)
+                        wrappedTitleHeights[i] = h
+                        height += max(0, h - primaryLineHeight)
+                    }
+                    candidateFrames.append(NSRect(x: x, y: y, width: width, height: height))
+                    rowHeight = max(rowHeight, height)
+                    x += width + candidateGap
+                }
+                widest = max(widest, x - candidateGap + horizontalPadding)
+                y += rowHeight + candidateGap
+                start = end
+            }
+            candidateWidth = max(220, widest)
+            candidateBottom = y - (items.isEmpty ? 0 : candidateGap)
         case .vertical:
             let width = max(196, measuredWidths.max() ?? 196)
             var y = candidateTop
@@ -1210,6 +1354,8 @@ private final class CandidateContentView: NSView {
             candidateBottom = y - candidateGap
         }
 
+        }
+
         let headerTextWidth = (preedit as NSString).size(
             withAttributes: preeditAttributes()
         ).width
@@ -1219,19 +1365,33 @@ private final class CandidateContentView: NSView {
         let preeditWidth = ceil(headerTextWidth + hintWidth)
             + horizontalPadding * 2
         let size = NSSize(
-            width: min(max(candidateWidth, preeditWidth), 960),
+            width: min(compact ? candidateWidth : max(candidateWidth, preeditWidth), settings.layout == .horizontal ? rowWidthLimit : 960),
             height: candidateBottom + verticalPadding
         )
         frame = NSRect(origin: .zero, size: size)
         removeAllToolTips()
-        for index in candidateFrames.indices {
-            if let translation = actionableTranslation(for: self.items[index]) {
+        for index in candidateFrames.indices where !candidateFrames[index].isEmpty {
+            if candidateFrames[index].width < primaryWidths[index] + 18 {
+                addToolTip(candidateFrames[index], owner: self.items[index].text as NSString, userData: nil)
+            } else if let translation = actionableTranslation(for: self.items[index]) {
                 addToolTip(candidateFrames[index], owner: translation as NSString, userData: nil)
             }
         }
+        if compact { addToolTip(moreRect, owner: "展开候选（】）" as NSString, userData: nil) }
         window?.invalidateCursorRects(for: self)
         needsDisplay = true
         return size
+    }
+
+    fileprivate var diagnosticWholeHorizontalTitles: Bool {
+        guard candidateFrames.count == items.count, Set(candidateFrames.map(\.minY)).count > 1 else { return false }
+        return items.indices.allSatisfy { i in
+            let frame = candidateFrames[i]
+            let title = (items[i].text as NSString).size(withAttributes: candidateAttributes(highlighted: false)).width
+            let number = candidateNumber(index: i).map { ($0 as NSString).size(withAttributes: numberAttributes(highlighted: false)).width + 5 } ?? 0
+            return frame.maxX <= bounds.width && frame.maxY <= bounds.height &&
+                (wrappedTitleHeights[i] > 0 || frame.width >= ceil(title + number) + 18)
+        }
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -1255,10 +1415,14 @@ private final class CandidateContentView: NSView {
         }
 
         if settings.showPreedit {
-            (preedit as NSString).draw(
-                at: NSPoint(x: horizontalPadding + 2, y: verticalPadding),
-                withAttributes: preeditAttributes()
-            )
+            let style = NSMutableParagraphStyle()
+            style.lineBreakMode = preedit.contains("@") ? .byTruncatingMiddle : .byTruncatingTail
+            var header = preeditAttributes()
+            header[.paragraphStyle] = style
+            let hintWidth = actionHint.map { ($0 as NSString).size(withAttributes: hintAttributes()).width + 14 } ?? 0
+            (preedit as NSString).draw(in: NSRect(x: horizontalPadding + 2, y: verticalPadding,
+                width: max(1, bounds.width - 2 * horizontalPadding - hintWidth - 2),
+                height: ceil((preedit as NSString).size(withAttributes: header).height)), withAttributes: header)
             if let actionHint {
                 let hint = actionHint as NSString
                 let attributes = hintAttributes()
@@ -1273,7 +1437,16 @@ private final class CandidateContentView: NSView {
             }
         }
 
-        for (index, item) in items.enumerated() where index < candidateFrames.count {
+        if compact {
+            let chevron = "⌄" as NSString
+            let attr = numberAttributes(highlighted: false)
+            let size = chevron.size(withAttributes: attr)
+            chevron.draw(at: NSPoint(x:moreRect.midX-size.width/2,y:moreRect.midY-size.height/2),withAttributes:attr)
+            if items.indices.contains(highlightedIndex), let gloss = items[highlightedIndex].comment {
+                (gloss as NSString).draw(in:glossRect,withAttributes:commentAttributes(highlighted:false))
+            }
+        }
+        for (index, item) in items.enumerated() where index < candidateFrames.count && !candidateFrames[index].isEmpty {
             let candidateFrame = candidateFrames[index]
             let highlighted = index == highlightedIndex
             let hovered = index == hoveredCandidateIndex
@@ -1293,28 +1466,22 @@ private final class CandidateContentView: NSView {
                 ("Ag" as NSString).size(withAttributes: attributes).height,
                 badgeSide
             )
-            let commentPlacement = commentPlacements.indices.contains(index)
+            let commentPlacement = !compact && commentPlacements.indices.contains(index)
                 ? commentPlacements[index]
                 : .none
-            let hasHorizontalCommentRow = settings.layout == .horizontal
-                && items.contains { !($0.comment?.isEmpty ?? true) }
+            let hasHorizontalCommentRow = !compact && settings.layout == .horizontal
+                && (reserveGlossLine || items.contains { !($0.comment?.isEmpty ?? true) })
             let primaryCenterY = hasHorizontalCommentRow
-                || commentPlacement == .below
+                || commentPlacement == .below || (settings.layout == .horizontal && wrappedTitleHeights.indices.contains(index) && wrappedTitleHeights[index] > 0)
                 ? textFrame.minY + 5 + primaryLineHeight / 2
                 : textFrame.midY
             let number = candidateNumber(index: index)
             let numberSize = number.map {
-                ($0 as NSString).size(withAttributes: attributes)
+                ($0 as NSString).size(withAttributes: numberAttributes(highlighted: highlighted))
             } ?? .zero
             let title = item.text as NSString
             let titleSize = title.size(withAttributes: attributes)
-            let primaryWidth = numberSize.width
-                + (number == nil ? 0 : 8)
-                + (item.badge == nil ? 0 : badgeSide + 6)
-                + titleSize.width
-            var cursorX = settings.layout == .horizontal
-                ? textFrame.midX - primaryWidth / 2
-                : textFrame.minX + 9
+            var cursorX = textFrame.minX + (compact ? 4 : 9)
             if let number {
                 let value = number as NSString
                 value.draw(
@@ -1322,9 +1489,9 @@ private final class CandidateContentView: NSView {
                         x: cursorX,
                         y: primaryCenterY - numberSize.height / 2
                     ),
-                    withAttributes: attributes
+                    withAttributes: numberAttributes(highlighted: highlighted)
                 )
-                cursorX += numberSize.width + 8
+                cursorX += numberSize.width + 5
             }
             if let badge = item.badge {
                 let badgeRect = NSRect(
@@ -1351,7 +1518,14 @@ private final class CandidateContentView: NSView {
                 x: cursorX,
                 y: primaryCenterY - titleSize.height / 2
             )
-            title.draw(at: titleOrigin, withAttributes: attributes)
+            let available = max(1, textFrame.maxX - titleOrigin.x - (compact ? 4 : 9))
+            let wrapHeight = settings.layout == .horizontal && wrappedTitleHeights.indices.contains(index) ? wrappedTitleHeights[index] : 0
+            if wrapHeight > 0 {
+                title.draw(with: NSRect(x: cursorX, y: textFrame.minY + 5, width: available, height: wrapHeight),
+                           options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: wrappingTitle(attributes))
+            } else {
+                title.draw(at: titleOrigin, withAttributes: attributes)
+            }
             if let comment = item.comment, !comment.isEmpty {
                 let commentString = comment as NSString
                 let commentAttributes = commentAttributes(
@@ -1360,47 +1534,25 @@ private final class CandidateContentView: NSView {
                 if commentPlacement == .below {
                     let commentY = candidateFrame.minY
                         + 5
-                        + primaryLineHeight
+                        + max(primaryLineHeight, wrapHeight)
                     let maximumWidth = settings.layout == .horizontal
-                        ? horizontalCommentMaximumWidth
+                        ? max(1, textFrame.maxX - titleOrigin.x - 9)
                         : verticalStackedCommentMaximumWidth
                     let commentWidth = min(
                         maximumWidth,
-                        settings.layout == .horizontal
-                            ? textFrame.width - 10
-                            : textFrame.maxX - titleOrigin.x - 9
+                        max(1, textFrame.maxX - titleOrigin.x - 9)
                     )
-                    let commentX = settings.layout == .horizontal
-                        ? textFrame.midX - commentWidth / 2
-                        : titleOrigin.x
-                    commentString.draw(
-                        with: NSRect(
-                            x: commentX,
-                            y: commentY,
-                            width: commentWidth,
-                            height: candidateFrame.maxY - commentY - 5
-                        ),
-                        options: [
-                            .usesLineFragmentOrigin,
-                            .usesFontLeading,
-                            .truncatesLastVisibleLine,
-                        ],
-                        attributes: commentAttributes
-                    )
+                    let commentX = titleOrigin.x
+                    commentString.draw(in: NSRect(x: commentX, y: commentY, width: commentWidth,
+                        height: glossLineHeight), withAttributes: commentAttributes)
                 } else if commentPlacement == .inline {
-                    let commentSize = commentString.size(
-                        withAttributes: commentAttributes
-                    )
-                    commentString.draw(
-                        at: NSPoint(
-                            x: titleOrigin.x + titleSize.width + 10,
-                            y: candidateFrame.midY - commentSize.height / 2
-                        ),
-                        withAttributes: commentAttributes
-                    )
+                    let x = titleOrigin.x + titleSize.width + 10
+                    commentString.draw(in: NSRect(x: x, y: candidateFrame.midY - glossLineHeight / 2,
+                        width: max(0, textFrame.maxX - x - 9), height: glossLineHeight),
+                        withAttributes: commentAttributes)
                 }
             }
-            if hovered, actionableTranslation(for: item) != nil {
+            if !compact, hovered, actionableTranslation(for: item) != nil {
                 drawTranslationButton(
                     in: translationButtonFrame(for: index),
                     highlighted: highlighted
@@ -1494,11 +1646,10 @@ private final class CandidateContentView: NSView {
     private func translationActionReserve(
         for item: CandidateDisplayItem
     ) -> CGFloat {
-        guard actionableTranslation(for: item) != nil else { return 0 }
-        // A reserve on every horizontal item would make a nine-candidate row
-        // hundreds of points wider. The compact button overlays that row's
-        // trailing padding; the vertical layout reserves one shared column.
-        return settings.layout == .vertical ? 34 : 0
+        if compact { return 0 }
+        guard reserveGlossLine || actionableTranslation(for: item) != nil else { return 0 }
+        // The compact hover button may use trailing padding, never title pixels.
+        return settings.layout == .vertical ? 34 : 12
     }
 
     private func candidateTextFrame(
@@ -1561,6 +1712,12 @@ private final class CandidateContentView: NSView {
         )
     }
 
+    private func wrappingTitle(_ attributes: [NSAttributedString.Key: Any]) -> [NSAttributedString.Key: Any] {
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = .byCharWrapping
+        return attributes.merging([.paragraphStyle: style]) { _, new in new }
+    }
+
     private func preeditAttributes() -> [NSAttributedString.Key: Any] {
         let foregroundColor = settings.fillUsesSystem || usesLiquidGlass
             ? NSColor.secondaryLabelColor
@@ -1572,6 +1729,11 @@ private final class CandidateContentView: NSView {
             ),
             .foregroundColor: foregroundColor,
         ]
+    }
+
+    private func numberAttributes(highlighted: Bool) -> [NSAttributedString.Key: Any] {
+        [.font: NSFont.monospacedDigitSystemFont(ofSize: max(10, settings.fontSize * 0.72), weight: .regular),
+         .foregroundColor: (highlighted ? highlightedTextColor : normalTextColor).withAlphaComponent(highlighted ? 0.9 : 0.66)]
     }
 
     private func candidateAttributes(
@@ -1596,10 +1758,8 @@ private final class CandidateContentView: NSView {
             ? NSColor.secondaryLabelColor
             : normalTextColor.withAlphaComponent(0.64)
         let paragraphStyle = NSMutableParagraphStyle()
-        paragraphStyle.alignment = settings.layout == .horizontal
-            ? .center
-            : .natural
-        paragraphStyle.lineBreakMode = .byWordWrapping
+        paragraphStyle.alignment = .natural
+        paragraphStyle.lineBreakMode = .byTruncatingTail
         return [
             .font: NSFont.systemFont(
                 ofSize: commentFontSize,
@@ -1637,31 +1797,18 @@ private final class CandidateContentView: NSView {
         _ value: String?,
         placement: CandidateCommentPlacement
     ) -> NSSize {
-        guard let value, !value.isEmpty, placement != .none else {
-            return .zero
+        guard placement != .none else { return .zero }
+        let maximum = settings.layout == .horizontal ? horizontalCommentMaximumWidth : verticalStackedCommentMaximumWidth
+        if reserveGlossLine {
+            return NSSize(width: placement == .inline ? min(maximum, settings.fontSize * 9) : maximum,
+                          height: glossLineHeight)
         }
-        let attributes = commentAttributes(highlighted: false)
-        guard placement == .below else {
-            return (value as NSString).size(withAttributes: attributes)
-        }
-        let maximumWidth = settings.layout == .horizontal
-            ? horizontalCommentMaximumWidth
-            : verticalStackedCommentMaximumWidth
-        let bounds = (value as NSString).boundingRect(
-            with: NSSize(
-                width: maximumWidth,
-                height: .greatestFiniteMagnitude
-            ),
-            options: [
-                .usesLineFragmentOrigin,
-                .usesFontLeading,
-            ],
-            attributes: attributes
-        )
-        return NSSize(
-            width: min(ceil(bounds.width), maximumWidth),
-            height: ceil(bounds.height)
-        )
+        guard let value, !value.isEmpty else { return .zero }
+        return NSSize(width: min(maximum, ceil(measuredInlineCommentSize(value).width)), height: glossLineHeight)
+    }
+
+    private var glossLineHeight: CGFloat {
+        ceil(("Ag" as NSString).size(withAttributes: commentAttributes(highlighted: false)).height)
     }
 
     private func hintAttributes() -> [NSAttributedString.Key: Any] {
@@ -1724,7 +1871,8 @@ private final class CandidateContentView: NSView {
     }
 
     private func candidateNumber(index: Int) -> String? {
-        showNumbers ? "\(index + 1)" : nil
+        if gridColumns > 0 { return index / gridColumns == highlightedIndex / gridColumns ? "\(index % gridColumns + 1)" : nil }
+        return showNumbers ? "\(index + 1)" : nil
     }
 
     private func drawNiBadge(in rect: NSRect, highlighted: Bool) {

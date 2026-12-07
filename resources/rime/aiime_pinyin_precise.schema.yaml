@@ -4,7 +4,7 @@
 schema:
   schema_id: aiime_pinyin_precise
   name: Ni输入法 · 精确拼音
-  version: "0.4"
+  version: "0.5"
 
 switches:
   - name: ascii_mode
@@ -30,6 +30,9 @@ engine:
   translators:
     - punct_translator
     - script_translator
+    - script_translator@unlearned
+  filters:
+    - uniquifier
 
 speller:
   alphabet: zyxwvutsrqponmlkjihgfedcba
@@ -41,7 +44,11 @@ speller:
     - derive/ui$/uei/
     - derive/iu$/iou/
 
+grammar:
+  language: zh-hans-t-essay-bgw-compact
+
 translator:
+  contextual_suggestions: false
   dictionary: ni_pinyin
   user_dict: pinyin_simp
   prism: aiime_pinyin_precise
@@ -51,7 +58,11 @@ translator:
   enable_user_dict: true
   enable_encoder: true
   max_word_length: 7
+  # Keep alternative full-input readings ahead of partial matches. Bound the
+  # search and the number of alternatives so prefix selection stays accessible.
+  max_homophones: 4
   max_sentences: 3
+  sentence_cutoff_threshold: 0.03
   strict_spelling: true
   preedit_format:
     - xform/([nl])v/$1ü/
@@ -121,3 +132,15 @@ punctuator:
     "*": "＊"
     "+": "＋"
     "=": "＝"
+
+unlearned:
+  dictionary: ni_pinyin
+  prism: aiime_pinyin_precise
+  enable_user_dict: false
+  enable_completion: false
+  enable_sentence: true
+  contextual_suggestions: false
+  max_homophones: 4
+  max_sentences: 3
+  sentence_cutoff_threshold: 0.03
+  initial_quality: -8

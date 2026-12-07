@@ -23,7 +23,10 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, readonly) BOOL ready;
 @property(nonatomic, copy, readonly) NSString *errorMessage;
 @property(nonatomic, copy, readonly) NSString *version;
+@property(nonatomic, readonly) BOOL firstCandidatePage;
 @property(nonatomic, copy, readonly) NSString *rawInput;
+@property(nonatomic, copy, readonly) NSString *wordSuggestion;
+- (NSArray<NSString *> *)mixedSuggestions:(NSString *)preedit NS_SWIFT_NAME(mixedSuggestions(_:));
 
 - (BOOL)selectSchemaIdentifier:(NSString *)schemaIdentifier;
 - (AIIMERimeResult *)processKey:(NSInteger)keyCode
@@ -33,6 +36,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (AIIMERimeResult *)moveCandidateHighlight:(NSInteger)delta;
 - (AIIMERimeResult *)selectVisibleCandidateAtIndex:(NSInteger)index;
 - (AIIMERimeResult *)selectHighlightedCandidate;
+// Partial readings for a local model. Never modifies this session's composition.
+- (NSDictionary<NSString *, NSArray<NSString *> *> *)phraseHintsForPreedit:(NSString *)preedit NS_SWIFT_NAME(phraseHints(for:));
 - (void)clear;
 
 @end

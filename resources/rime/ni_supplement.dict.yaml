@@ -13,7 +13,7 @@
 
 ---
 name: ni_supplement
-version: "2026.09.01"
+version: "2026.12.06"
 sort: by_weight
 ...
 
@@ -223,3 +223,20 @@ VS Code	vs code	560000
 富贵竹	fu gui zhu	440000
 龙血树	long xue shu	380000
 量天尺	liang tian chi	340000
+屎山代码	shi shan dai ma	480000
+空指针	kong zhi zhen	480000
+空指针异常	kong zhi zhen yi chang	480000
+野指针	ye zhi zhen	480000
+悬空指针	xuan kong zhi zhen	480000
+内存溢出	nei cun yi chu	480000
+堆栈溢出	dui zhan yi chu	480000
+栈溢出	zhan yi chu	480000
+线程死锁	xian cheng si suo	480000
+竞态条件	jing tai tiao jian	480000
+缓存雪崩	huan cun xue beng	480000
+缓存穿透	huan cun chuan tou	480000
+缓存击穿	huan cun ji chuan	480000
+依赖注入	yi lai zhu ru	480000
+循环依赖	xun huan yi lai	480000
+技术债务	ji shu zhai wu	480000
+异步回调	yi bu hui diao	480000

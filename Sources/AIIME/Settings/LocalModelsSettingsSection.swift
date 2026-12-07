@@ -28,7 +28,7 @@ struct LocalModelsSettingsSection: View {
                 }
             }
             SettingsHelp("模型与下载说明") {
-                Text("可下载多个模型，每次只启用一个。下载完成后点‘启用’，即可用于 AI 候选与翻译，无需 API Key。")
+                Text("可下载多个模型，每次只启用一个。Ni Lite 与 Ni Classic 支持 AI 候选和翻译，PLaMo 支持中英互译，OPUS-MT 轻量版支持中译英。下载完成后点‘启用’，无需 API Key。")
                 Text("下载显示实际接收的字节，校验显示实际读取的字节；文件安装与模型加载无法取得准确百分比时，只显示当前阶段。")
                 Text("下载会连接 Hugging Face；安装后在本机推理。轻量模型适合短句，专名及复杂翻译请核对。")
             }
@@ -82,6 +82,11 @@ struct LocalModelsSettingsSection: View {
                     }
                     Text("\(model.modelName) · \(model.formattedSize)\(models.transfers[model.id] == .installed ? " · 已安装" : "")")
                         .font(.caption).foregroundStyle(.secondary)
+                    Text(model.detail).font(.caption).foregroundStyle(.secondary)
+                    if model.id == "plamo3-08b-q4" {
+                        Link("PLaMo 许可与商用登记说明", destination: URL(string: "https://plamo.preferredai.jp/info/plamo-community-license-en")!)
+                            .font(.caption)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 actions(model)
@@ -136,7 +141,13 @@ struct LocalModelsSettingsSection: View {
                     Text(models.serviceState == .ready ? "使用中" : "已选择")
                         .font(.caption).foregroundStyle(.secondary)
                 } else {
-                    Button("启用") { models.select(model) }.controlSize(.small)
+                    Button("启用") {
+                        models.select(model)
+                        if !model.supportsCandidates {
+                            UserDefaults.standard.set(AITranslationModelSource.local.rawValue,
+                                forKey: AIIMEPreferences.Key.aiTranslationModelSource)
+                        }
+                    }.controlSize(.small)
                 }
                 Menu {
                     Button("移除模型…", role: .destructive) { removing = model }

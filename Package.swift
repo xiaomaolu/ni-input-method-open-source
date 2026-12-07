@@ -1,6 +1,12 @@
 // swift-tools-version: 6.0
 
+import Foundation
 import PackageDescription
+
+let vendorDirectory = URL(fileURLWithPath: #filePath)
+    .deletingLastPathComponent()
+    .appendingPathComponent("Vendor/librime")
+    .path
 
 let package = Package(
     name: "AIIME",
@@ -20,6 +26,7 @@ let package = Package(
         .target(name: "AIIMEAI"),
         .target(name: "AIIMELocalModels", dependencies: ["AIIMEAI"]),
         .executableTarget(name: "NiLocalModelHost"),
+        .executableTarget(name: "NiMenuBar", dependencies: ["AIIMEDiagnostics"], linkerSettings: [.linkedFramework("AppKit"), .linkedFramework("Carbon")]),
         .executableTarget(name: "NiInputSourceDiagnostics", dependencies: ["AIIMEDiagnostics"]),
         .executableTarget(name: "NiLocalModelSmokeTest", dependencies: ["AIIMELocalModels", "AIIMEAI"]),
         .target(name: "AIIMEDiagnostics"),
@@ -27,7 +34,7 @@ let package = Package(
             name: "AIIMECore",
             cxxSettings: [
                 .unsafeFlags(["-std=c++17"]),
-                .unsafeFlags(["-I", "Vendor/librime/include"]),
+                .unsafeFlags(["-I", "\(vendorDirectory)/include"]),
             ]
         ),
         .target(
@@ -76,8 +83,9 @@ let package = Package(
                     "-Xlinker", "Translation",
                 ]),
                 .unsafeFlags([
-                    "-L", "Vendor/librime/lib",
+                    "-L", "\(vendorDirectory)/lib",
                     "-lrime",
+                    "-L", "\(vendorDirectory)/lib/rime-plugins", "-lrime-octagram",
                     "-Xlinker", "-rpath",
                     "-Xlinker", "@loader_path/../Frameworks",
                 ]),
@@ -88,8 +96,9 @@ let package = Package(
             dependencies: ["AIIMEBridge"],
             linkerSettings: [
                 .unsafeFlags([
-                    "-L", "Vendor/librime/lib",
+                    "-L", "\(vendorDirectory)/lib",
                     "-lrime",
+                    "-L", "\(vendorDirectory)/lib/rime-plugins", "-lrime-octagram",
                     "-Xlinker", "-rpath",
                     "-Xlinker", "@loader_path/../Frameworks",
                 ]),

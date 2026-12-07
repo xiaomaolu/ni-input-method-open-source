@@ -66,7 +66,7 @@ enum CaptureInputSourceDiagnostics {
         func captureProcesses(_ phase: String) async throws {
             // comm is the executable name, NOT args/command; never capture tokens.
             let result = await run("/bin/ps", ["-axo", "pid=,lstart=,comm="], limit: 2 * 1024 * 1024)
-            let suffixes = ["/AIIME.app/Contents/MacOS/AIIME", "/TextInputMenuAgent.app/Contents/MacOS/TextInputMenuAgent", "/MenuBarAgent.app/Contents/MacOS/MenuBarAgent", "/imklaunchagent"]
+            let suffixes = ["/AIIME.app/Contents/MacOS/AIIME", "/WeType.app/Contents/MacOS/WeType", "/TextInputMenuAgent.app/Contents/MacOS/TextInputMenuAgent", "/MenuBarAgent.app/Contents/MacOS/MenuBarAgent", "/imklaunchagent"]
             let lines = result.output.split(separator: "\n").filter { line in suffixes.contains { line.hasSuffix($0) } }
             try save("processes-\(phase).log", "command_status=\(result.status)\n" + lines.joined(separator: "\n") + "\n")
         }
@@ -78,6 +78,24 @@ enum CaptureInputSourceDiagnostics {
                     "bundle_version": info["CFBundleVersion"] as? String ?? "unknown"]
         }
         let installedBefore = installedVersion()
+        // Read only public input-method identity metadata, never preferences,
+        // model configuration, editor content, or authentication material.
+        var bundleIdentities: [[String: Any]] = []
+        for path in [appPath, "/Library/Input Methods/WeType.app",
+                     manager.homeDirectoryForCurrentUser.appendingPathComponent("Library/Input Methods/AIIME.app").path,
+                     manager.homeDirectoryForCurrentUser.appendingPathComponent("Library/Input Methods/WeType.app").path] {
+            let plist = URL(fileURLWithPath: path).appendingPathComponent("Contents/Info.plist")
+            guard let data = try? Data(contentsOf: plist),
+                  let info = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else { continue }
+            var identity: [String: Any] = ["path": path]
+            for key in ["CFBundleIdentifier", "CFBundleName", "CFBundleDisplayName", "CFBundleShortVersionString",
+                        "CFBundleVersion", "AIIMEBuildIdentifier", "TISInputSourceID", "InputMethodConnectionName",
+                        "tsInputMethodIconFileKey", "ComponentInputModeDict"] {
+                if let value = info[key] { identity[key] = value }
+            }
+            bundleIdentities.append(identity)
+        }
+        try save("bundle-identities.json", try json(bundleIdentities) + "\n")
         var summary: [String: Any] = [
             "schema": 2, "read_only": true, "capture_seconds": duration,
             "capture_complete": false,
@@ -163,6 +181,9 @@ enum CaptureInputSourceDiagnostics {
         系统登记日志中的 <private> 路径及其他登记噪声不应自动归因到 Ni。
         缺少事件可能是系统日志已清理或该版本尚未包含埋点，不代表事件未发生。
         本地保存，未上传；共享前请检查。实际菜单与实体键盘输入需人工确认。
+        bundle-identities：Ni/微信的安装位置、版本、连接名、输入源 ID 和图标配置。
+        input-sources：同时记录 Ni/微信的名称、图标路径及当前系统选中的输入源。
+        input_source_health：Ni 拼音模式注册/启用/可选择状态与两种系统启用列表的交叉检查；不保存原始偏好列表。
         """ + "\n")
         summary["capture_complete"] = true
         summary["installed_after"] = installedVersion()
@@ -187,7 +208,9 @@ enum CaptureInputSourceDiagnostics {
             timeline.record(event) {
                 let context = InputSourceSessionContext.capture()
                 return [
+                    "input_source_health": InputSourceHealthReader.capture().reportFields,
                     "installed": sources(allInstalled: true), "enabled_list": sources(allInstalled: false),
+                    "current_source": sourceIdentity(TISCopyCurrentKeyboardInputSource().takeRetainedValue()),
                     "session_context": context.logFields,
                     "tis_sample_thread_is_main": Thread.isMainThread,
                 ]
@@ -201,18 +224,28 @@ enum CaptureInputSourceDiagnostics {
             fputs("Diagnostic capture stopped: TIS requires the main thread.\n", stderr)
             exit(1)
         }
-        let filter = [kTISPropertyBundleID as String: bundleID] as CFDictionary
-        let sources = TISCreateInputSourceList(filter, allInstalled).takeRetainedValue() as NSArray
-        return sources.map { value in
-            let source = value as! TISInputSource
-            func flag(_ key: CFString) -> Bool {
-                guard let pointer = TISGetInputSourceProperty(source, key) else { return false }
-                return CFBooleanGetValue(Unmanaged<CFBoolean>.fromOpaque(pointer).takeUnretainedValue())
-            }
-            let pointer = TISGetInputSourceProperty(source, kTISPropertyInputSourceID)
-            let identifier = pointer.map { Unmanaged<CFString>.fromOpaque($0).takeUnretainedValue() as String } ?? "unknown"
-            return ["id": identifier, "enabled": flag(kTISPropertyInputSourceIsEnabled),
-                    "selected": flag(kTISPropertyInputSourceIsSelected), "selectable": flag(kTISPropertyInputSourceIsSelectCapable)]
+        return [bundleID, "com.tencent.inputmethod.wetype"].flatMap { identifier -> [[String: Any]] in
+            let filter = [kTISPropertyBundleID as String: identifier] as CFDictionary
+            let sources = TISCreateInputSourceList(filter, allInstalled).takeRetainedValue() as NSArray
+            return sources.map { sourceIdentity($0 as! TISInputSource) }
         }
+    }
+
+    static func sourceIdentity(_ source: TISInputSource) -> [String: Any] {
+        func string(_ key: CFString) -> String {
+            guard let pointer = TISGetInputSourceProperty(source, key) else { return "unknown" }
+            return Unmanaged<CFString>.fromOpaque(pointer).takeUnretainedValue() as String
+        }
+        func flag(_ key: CFString) -> Bool {
+            guard let pointer = TISGetInputSourceProperty(source, key) else { return false }
+            return CFBooleanGetValue(Unmanaged<CFBoolean>.fromOpaque(pointer).takeUnretainedValue())
+        }
+        let icon = TISGetInputSourceProperty(source, kTISPropertyIconImageURL).map {
+            (Unmanaged<CFURL>.fromOpaque($0).takeUnretainedValue() as URL).path
+        } ?? "unknown"
+        return ["id": string(kTISPropertyInputSourceID), "bundle": string(kTISPropertyBundleID),
+                "name": string(kTISPropertyLocalizedName), "mode": string(kTISPropertyInputModeID), "icon": icon,
+                "enabled": flag(kTISPropertyInputSourceIsEnabled), "selected": flag(kTISPropertyInputSourceIsSelected),
+                "selectable": flag(kTISPropertyInputSourceIsSelectCapable)]
     }
 }

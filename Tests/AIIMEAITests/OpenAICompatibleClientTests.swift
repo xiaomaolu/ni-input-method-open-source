@@ -878,11 +878,11 @@ import Testing
 }
 
 @Test func generatedCandidateDefaultsToSecondPosition() {
-    #expect(AICandidatePlacementPolicy.fixedPosition == 2)
+    #expect(AICandidatePlacementPolicy.defaultPosition == 2)
     let merged = AICandidateMerger.merge(
         localCandidates: ["你好", "你号", "拟好"],
         generated: "你好吗",
-        preferredPosition: AICandidatePlacementPolicy.fixedPosition,
+        preferredPosition: AICandidatePlacementPolicy.defaultPosition,
         limit: 3,
         badge: "✦"
     )
@@ -906,11 +906,11 @@ import Testing
     #expect(merged[1].source == .local(index: 2))
 }
 
-@Test func fixedSecondAISlotCanConfirmFirstLocalCandidate() {
+@Test func aiAgreementKeepsLocalFirstAndPinsAISelection() {
     let merged = AICandidateMerger.merge(
         localCandidates: ["你好", "你号", "拟好"],
         generated: "你好",
-        preferredPosition: AICandidatePlacementPolicy.fixedPosition,
+        preferredPosition: AICandidatePlacementPolicy.defaultPosition,
         limit: 3,
         badge: "✦"
     )
@@ -935,6 +935,22 @@ import Testing
             localHighlightedIndex: 0
         ) == 1
     )
+}
+
+@Test func agreementDoesNotConsumeTheNextGeneratedCandidateSlot() {
+    let merged = AICandidateMerger.merge(
+        localCandidates: ["你好", "你号", "拟好"],
+        generated: [
+            AIGeneratedCandidate(text: " 你好 ", badge: "Ni"),
+            AIGeneratedCandidate(text: "你好", badge: "Ni"),
+            AIGeneratedCandidate(text: "你好吗", badge: "Ni"),
+        ],
+        preferredPosition: 2,
+        limit: 4
+    )
+    #expect(merged.map(\.title) == ["你好", "Ni 你好", "Ni 你好吗", "你号"])
+    #expect(AICandidateMerger.highlightedIndex(in: merged, localHighlightedIndex: 0) == 0)
+    #expect(AICandidateMerger.highlightedIndex(in: merged, localHighlightedIndex: 1) == 3)
 }
 
 @Test func multipleGeneratedCandidatesFillFirstTwoPositions() {
@@ -1289,4 +1305,48 @@ import Testing
     cache.recordFailure("登录", now: startedAt)
     cache.recordSuccess("登录")
     #expect(cache.shouldRetry("登录", now: startedAt))
+}
+
+@Test func automaticGlossRetryRecoversPartialFailureWithoutLooping() {
+    let cache = TranslationFailureCache()
+    let started = Date(timeIntervalSince1970: 1_000)
+    cache.recordFailure("這麼", now: started)
+    cache.recordFailure("这么多", now: started)
+    cache.recordSuccess("这么多")
+    #expect(cache.automaticRetryDelay(for: ["这么多"], attempt: 0, now: started) == nil)
+    #expect(cache.automaticRetryDelay(for: ["这么多", "這麼"], attempt: 0, now: started) == 3)
+    #expect(!cache.shouldRetry("這麼", now: started.addingTimeInterval(2)))
+    #expect(cache.shouldRetry("這麼", now: started.addingTimeInterval(3)))
+    cache.recordFailure("這麼", now: started.addingTimeInterval(3))
+    #expect(cache.automaticRetryDelay(for: ["這麼"], attempt: 1, now: started.addingTimeInterval(3)) == nil)
+    // A ready/restarted model must not inherit the previous route's failures.
+    cache.reset()
+    #expect(cache.shouldRetry("這麼", now: started.addingTimeInterval(3)))
+    #expect(cache.automaticRetryDelay(for: ["這麼"], attempt: 0, now: started.addingTimeInterval(3)) == nil)
+}
+
+@Test func localGlossNormalizesTraditionalChineseWithoutChangingSourceIdentity() throws {
+    #expect(LocalCandidateGlossGenerator.messages(source: "這麼").last?.content == "这么")
+    let result = try LocalCandidateGlossGenerator.translation(from: "so much", source: "這麼")
+    #expect(result == AIPageTranslation(source: "這麼", translation: "so much"))
+    #expect(try LocalCandidateGlossGenerator.translation(from: "你好", source: "hello").translation == "你好")
+}
+
+@Test func localGlossRejectsWrongLanguageAndRunawayOutput() {
+    for response in ["如此", "So much 如此", String(repeating: "This is a very long text. ", count: 30)] {
+        #expect(throws: (any Error).self) {
+            try LocalCandidateGlossGenerator.translation(from: response, source: "這麼")
+        }
+    }
+    #expect(throws: (any Error).self) {
+        try LocalCandidateGlossGenerator.translation(from: "greetings", source: "hello")
+    }
+}
+
+@Test func customAISlotClampsToPageAndTracksLocalSelection() {
+    #expect(AICandidatePlacementPolicy.position(0, pageSize: 5) == 2)
+    let rows = AICandidateMerger.merge(localCandidates: ["甲","乙","丙","丁"],
+        generated: "乙", preferredPosition: 8, limit: 3, badge: "Ni")
+    #expect(rows.map(\.title) == ["甲","丙","Ni 乙"])
+    #expect(rows.last?.source == .local(index: 1))
 }

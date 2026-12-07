@@ -25,6 +25,10 @@ cleanup() {
         /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister \
             -u "$(dirname "$(dirname "$packaged_info_plist")")" >/dev/null 2>&1 || true
     fi
+    while IFS= read -r menu_copy; do
+        /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister \
+            -u "$menu_copy" >/dev/null 2>&1 || true
+    done < <(find "$PACKAGE_INSPECTION" -type d -name 'Ni输入法.app' -prune -print 2>/dev/null)
     rm -rf "$PACKAGE_INSPECTION"
 }
 trap cleanup EXIT
@@ -93,6 +97,21 @@ sed \
     -e "s|__LENGTH__|$length|g" \
     -e "s|__SIGNATURE__|$signature|g" \
     "$TEMPLATE" > "$APPCAST"
+
+# Show release-specific information in the updater before the user installs.
+release_notes="$PROJECT_ROOT/resources/release-notes/$VERSION.html"
+if [[ -f "$release_notes" ]]; then
+    python3 - "$APPCAST" "$release_notes" <<'PYNOTES'
+from pathlib import Path
+import sys
+feed, notes = map(Path, sys.argv[1:])
+text = feed.read_text()
+start = text.index("<![CDATA[") + len("<![CDATA[")
+end = text.index("]]>", start)
+body = notes.read_text().replace("]]>", "]]]]><![CDATA[>")
+feed.write_text(text[:start] + "\n" + body + text[end:])
+PYNOTES
+fi
 
 # Sparkle 2.9 can authenticate the feed as well as the package. Signing the
 # completed XML prevents a compromised host from swapping version metadata.

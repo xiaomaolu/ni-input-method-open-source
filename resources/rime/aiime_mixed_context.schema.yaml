@@ -1,0 +1,22 @@
+# Internal read-only decoder. Syllable boundaries and full anchors are explicit.
+__include: aiime_pinyin_precise.schema:/
+schema:
+  schema_id: aiime_mixed_context
+  name: Ni 混拼整句
+  version: "1"
+__patch:
+  "speller/algebra/+":
+    - abbrev/^([a-z]).+$/$1/
+    - abbrev/^([zcs]h).+$/$1/
+engine:
+  translators: [script_translator]
+translator:
+  prism: aiime_mixed_context
+  enable_user_dict: false
+  enable_completion: false
+  max_homophones: 10
+  max_sentences: 4
+  sentence_cutoff_threshold: 0.008
+grammar:
+  collocation_max_length: 5
+  collocation_min_length: 2

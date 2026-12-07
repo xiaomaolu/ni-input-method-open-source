@@ -275,6 +275,14 @@ public enum AICandidateRankingPolicy {
         // spoken syllables (for example an English product name).
         if explicitSegments > 1, !containsLatin {
             guard hanCount >= explicitSegments else { return false }
+            let parts = context.pinyin.split { $0 == " " || $0 == "'" }
+            // With fully spelled, segmented pinyin, extra Han characters are
+            // untyped syllables. Allow one written 儿 per erhua syllable.
+            if parts.allSatisfy({ $0.count > 1 || ["a", "o", "e"].contains(String($0)) }) {
+                let erhua = min(value.filter { $0 == "儿" }.count,
+                                parts.filter { $0.hasSuffix("r") && $0 != "er" }.count)
+                guard hanCount <= explicitSegments + erhua else { return false }
+            }
         }
         let estimatedSyllables = explicitSegments > 1
             ? explicitSegments

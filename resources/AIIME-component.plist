@@ -2,17 +2,18 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <array>
-    <dict>
-        <key>RootRelativeBundlePath</key>
-        <string>Library/Input Methods/AIIME.app</string>
-        <key>BundleIsRelocatable</key>
-        <false/>
-        <key>BundleIsVersionChecked</key>
-        <false/>
-        <key>BundleHasStrictIdentifier</key>
-        <false/>
-        <key>BundleOverwriteAction</key>
-        <string>upgrade</string>
-    </dict>
+	<!-- Ship the IME at its fixed path as files. Replacing the bundle directory invalidates the native input menu entry on macOS 27. -->
+	<dict>
+		<key>RootRelativeBundlePath</key>
+		<string>Applications/Ni输入法.app</string>
+		<key>BundleIsRelocatable</key>
+		<false/>
+		<key>BundleIsVersionChecked</key>
+		<false/>
+		<key>BundleHasStrictIdentifier</key>
+		<false/>
+		<key>BundleOverwriteAction</key>
+		<string>upgrade</string>
+	</dict>
 </array>
 </plist>

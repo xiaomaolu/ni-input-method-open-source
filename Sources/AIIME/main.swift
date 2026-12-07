@@ -5,6 +5,7 @@ import AIIMEBridge
 import AIIMEDiagnostics
 import AIIMEInputControllerShim
 import Carbon.HIToolbox
+import CoreServices
 import Darwin
 import InputMethodKit
 import OSLog
@@ -40,8 +41,16 @@ private final class InputMethodApplicationDelegate: NSObject,
         MainActor.assumeIsolated { LocalModelCenter.shared.shutdown() }
     }
 
+    @objc private func showSettings() {
+        MainActor.assumeIsolated { SettingsWindowController.shared.show() }
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         inputSourceTrace.recordOnce(.applicationReady)
+        DistributedNotificationCenter.default().addObserver(
+            self, selector: #selector(showSettings),
+            name: Notification.Name("com.bluuemp.inputmethod.aiime.showSettings"), object: nil)
+        if CommandLine.arguments.contains("--show-settings") { showSettings() }
     }
 }
 
@@ -233,6 +242,117 @@ private func makeDiagnosticUserDataDirectory(_ label: String) -> URL {
     return url
 }
 
+// Runs after the companion observes the new PackageKit receipt, or when the
+// user explicitly requests refresh. No IMK server, model or settings startup.
+if CommandLine.arguments.contains("--diagnose-input-source-health") {
+    print("check_scope=system_input_source_records")
+    let snapshot = MainActor.assumeIsolated { InputSourceHealthReader.capture() }
+    print(snapshot.reportFields.joined(separator: "\n"))
+    exit(EXIT_SUCCESS)
+}
+
+if CommandLine.arguments.contains("--refresh-input-source") {
+    guard getuid() != 0, Bundle.main.bundleURL.standardizedFileURL.path == "/Library/Input Methods/AIIME.app" else {
+        reportFailure("Input source refresh requires the installed app in the user's session")
+    }
+    let lockDirectory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent(inputMethodIdentifier)
+    try FileManager.default.createDirectory(at: lockDirectory, withIntermediateDirectories: true)
+    let refreshLock = open(lockDirectory.appendingPathComponent("source-refresh.lock").path,
+        O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, S_IRUSR | S_IWUSR)
+    guard refreshLock >= 0, flock(refreshLock, LOCK_EX | LOCK_NB) == 0 else {
+        reportFailure("Another input source refresh is already running")
+    }
+    defer { flock(refreshLock, LOCK_UN); close(refreshLock) }
+    if let index = CommandLine.arguments.firstIndex(of: "--expected-build") {
+        guard index + 1 < CommandLine.arguments.count,
+              CommandLine.arguments[index + 1] == Bundle.main.object(forInfoDictionaryKey: "AIIMEBuildIdentifier") as? String else {
+            reportFailure("Installed build changed before input source refresh")
+        }
+    }
+    let before = inputMethodRegistrationStatus()
+    let configuredEnabled = MainActor.assumeIsolated { InputSourceHealthReader.capture().configuredEnabled }
+    let restoreEnabled = CommandLine.arguments.contains("--restore-enabled")
+    appendInputSourceRegistrationLog("refresh_before parent_found=\(before.parent.found) mode_found=\(before.mode.found) parent_enabled=\(before.parent.enabled) mode_enabled=\(before.mode.enabled) configured_enabled=\(configuredEnabled.map { $0 ? "true" : "false" } ?? "unknown") restore_enabled=\(restoreEnabled)")
+    let current = TISCopyCurrentKeyboardInputSource().takeRetainedValue()
+    let restoreSelected = inputSourceIdentifier(current) == primaryInputModeIdentifier
+        || CommandLine.arguments.contains("--restore-selection")
+    let shouldEnable = !CommandLine.arguments.contains("--preserve-disabled")
+    let result = InputSourceRefresh.run(
+        shouldEnable: shouldEnable,
+        restoreSelection: restoreSelected,
+        refreshBundle: {
+            if before.isComplete {
+                appendInputSourceRegistrationLog("refresh_bundle_preserved=existing_registration")
+                return true
+            }
+            let status = LSRegisterURL(Bundle.main.bundleURL as CFURL, true)
+            appendInputSourceRegistrationLog("refresh_bundle_status=\(status)")
+            return status == noErr
+        },
+        register: {
+            // Give PackageKit's final registration time to become visible.
+            // Complete records need no additional TIS registration.
+            var consecutiveSamples = 0
+            let settled = InputSourceRefresh.confirm(attempts: 20, read: {
+                consecutiveSamples = inputMethodRegistrationStatus().isComplete ? consecutiveSamples + 1 : 0
+                return consecutiveSamples >= 2
+            }, wait: { RunLoop.current.run(until: Date().addingTimeInterval(0.1)) })
+            if settled {
+                appendInputSourceRegistrationLog("refresh_register_skipped=complete_records")
+                return true
+            }
+            let status = TISRegisterInputSource(Bundle.main.bundleURL as CFURL)
+            appendInputSourceRegistrationLog("refresh_register_status=\(status)")
+            guard status == noErr else { return false }
+            let registered = waitForInputMethodRegistration()
+            appendInputSourceRegistrationLog("refresh_after_registration parent_enabled=\(registered.parent.enabled) mode_enabled=\(registered.mode.enabled)")
+            return registered.isComplete
+        },
+        enabled: {
+            let snapshot = inputMethodRegistrationStatus()
+            appendInputSourceRegistrationLog("refresh_parent_enabled=\(snapshot.parent.enabled) mode_enabled=\(snapshot.mode.enabled)")
+            return snapshot.parent.enabled && snapshot.mode.enabled
+        },
+        enable: {
+            for identifier in [inputMethodIdentifier, primaryInputModeIdentifier] {
+                if inputSourceStatus(identifier).enabled {
+                    appendInputSourceRegistrationLog("refresh_enable_skipped=already_enabled id=\(identifier)")
+                    continue
+                }
+                guard enableInputSource(identifier) == noErr else { return false }
+                guard InputSourceRefresh.confirm(
+                    read: { inputSourceStatus(identifier).enabled },
+                    wait: { RunLoop.current.run(until: Date().addingTimeInterval(0.1)) }) else { return false }
+            }
+            return true
+        },
+        select: {
+            guard let mode = inputSource(withIdentifier: primaryInputModeIdentifier) else {
+                appendInputSourceRegistrationLog("refresh_select_mode_missing=true")
+                return false
+            }
+            let status = TISSelectInputSource(mode)
+            appendInputSourceRegistrationLog("refresh_select_status=\(status)")
+            guard status == noErr else { return false }
+            let confirmed = InputSourceRefresh.confirm(
+                read: { inputSourceIdentifier(TISCopyCurrentKeyboardInputSource().takeRetainedValue()) == primaryInputModeIdentifier },
+                wait: { RunLoop.current.run(until: Date().addingTimeInterval(0.1)) })
+            appendInputSourceRegistrationLog("refresh_selection_confirmed=\(confirmed)")
+            return confirmed
+        },
+        wait: { RunLoop.current.run(until: Date().addingTimeInterval(0.1)) }
+    )
+    appendInputSourceRegistrationLog("refresh_result=\(result.rawValue)")
+    print("input_source_refresh=\(result.rawValue)")
+    print("menu_switch_validation=not_performed")
+    print("physical_keyboard_validation=not_performed")
+    guard result == .refreshed || result == .preservedDisabled else {
+        reportFailure("Input source refresh was not confirmed: \(result.rawValue)")
+    }
+    exit(EXIT_SUCCESS)
+}
+
 // Legacy explicit registration command, retained for existing tooling.
 // The package installer now uses the single per-user transaction below.
 if CommandLine.arguments.contains("--register-input-source-bundle") {
@@ -303,38 +423,41 @@ if CommandLine.arguments.contains("--ensure-input-source-registration") {
         print("registered=already")
         print("parent_enabled=\(existing.parent.enabled)")
         print("mode_enabled=\(existing.mode.enabled)")
-        exit(EXIT_SUCCESS)
-    }
-
-    let registerStatus = TISRegisterInputSource(
-        Bundle.main.bundleURL as CFURL
-    )
-    guard registerStatus == noErr else {
+    } else {
+        let registerStatus = TISRegisterInputSource(
+            Bundle.main.bundleURL as CFURL
+        )
+        guard registerStatus == noErr else {
+            appendInputSourceRegistrationLog(
+                "result=register_failed status=\(registerStatus)"
+            )
+            reportFailure(
+                "TISRegisterInputSource failed with status \(registerStatus)"
+            )
+        }
+        let registered = waitForInputMethodRegistration()
+        guard registered.isComplete else {
+            appendInputSourceRegistrationLog(
+                "result=incomplete_registration parent_found=\(registered.parent.found) "
+                    + "mode_found=\(registered.mode.found)"
+            )
+            reportFailure(
+                "Input method registration was incomplete: parent="
+                    + "\(registered.parent.found) mode=\(registered.mode.found)"
+            )
+        }
         appendInputSourceRegistrationLog(
-            "result=register_failed status=\(registerStatus)"
+            "result=registered parent_enabled=\(registered.parent.enabled) "
+                + "mode_enabled=\(registered.mode.enabled)"
         )
-        reportFailure(
-            "TISRegisterInputSource failed with status \(registerStatus)"
-        )
+        print("registered=\(Bundle.main.bundleURL.path)")
+        print("parent_enabled=\(registered.parent.enabled)")
+        print("mode_enabled=\(registered.mode.enabled)")
     }
-    let registered = waitForInputMethodRegistration()
-    guard registered.isComplete else {
-        appendInputSourceRegistrationLog(
-            "result=incomplete_registration parent_found=\(registered.parent.found) "
-                + "mode_found=\(registered.mode.found)"
-        )
-        reportFailure(
-            "Input method registration was incomplete: parent="
-                + "\(registered.parent.found) mode=\(registered.mode.found)"
-        )
-    }
-    appendInputSourceRegistrationLog(
-        "result=registered parent_enabled=\(registered.parent.enabled) "
-            + "mode_enabled=\(registered.mode.enabled)"
-    )
-    print("registered=\(Bundle.main.bundleURL.path)")
-    print("parent_enabled=\(registered.parent.enabled)")
-    print("mode_enabled=\(registered.mode.enabled)")
+    // Registration only. Enabling and selecting an input source is a user
+    // action performed in System Settings; the login helper never switches the
+    // user's active input source. On macOS 26 a programmatic enable can even
+    // return success without taking effect, so relying on it would mislead.
     exit(EXIT_SUCCESS)
 }
 
@@ -466,6 +589,23 @@ if CommandLine.arguments.contains("--diagnose-engine") {
     print("candidate=你好")
     print("commit=你好")
     try? FileManager.default.removeItem(at: diagnosticUserData)
+    exit(EXIT_SUCCESS)
+}
+
+if CommandLine.arguments.contains("--diagnose-personal-completion") {
+    let directory = makeDiagnosticUserDataDirectory("PersonalCompletion")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    setenv("AIIME_DIAGNOSTIC_RIME_USER_DATA", directory.path, 1)
+    UserDefaults.standard.set(true, forKey: AIIMEPreferences.Key.personalEnglishLearningEnabled)
+    let store = LocalCandidateMemoryStore(fileURL: directory.appendingPathComponent("LocalCandidateMemory.json"))
+    try store.addPersonalEntry(composition: "yx", candidate: "owner@example.com")
+    var error: NSString?
+    guard AIIMEVerifyPersonalCompletionBridge(&error) else {
+        reportFailure("Personal completion failed: \(error ?? "unknown" as NSString)")
+    }
+    print("personal_completion=PASS")
+    print("scope=isolated_input_session_callbacks")
+    try? FileManager.default.removeItem(at: directory)
     exit(EXIT_SUCCESS)
 }
 
@@ -604,6 +744,30 @@ if CommandLine.arguments.contains("--diagnose-settings") {
                 "aiime_pinyin",
                 "aiime_pinyin_broad",
             ])),
+            ("double_pinyin_schemes", PinyinInputScheme.flypy.schemaIdentifier(fuzzyMode: .broad)
+                == "aiime_double_pinyin_flypy"
+                && PinyinInputScheme.ziranma.schemaIdentifier(fuzzyMode: .precise)
+                == "aiime_double_pinyin_ziranma"
+                && PinyinInputScheme.full.schemaIdentifier(fuzzyMode: .balanced) == "aiime_pinyin"),
+            ("independent_pinyin_controls", PinyinFuzzyMode.allCases.allSatisfy { fuzzy in
+                [false, true].allSatisfy { abbreviation in
+                    [false, true].allSatisfy { typo in
+                        let snapshot = PinyinPreferencesSnapshot(inputScheme: .full, fuzzyMode: fuzzy,
+                            abbreviationEnabled: abbreviation, typoCorrectionEnabled: typo, fullPinyinCompatible: false)
+                        return snapshot.allowsInitialAbbreviation == abbreviation
+                            && snapshot.allowedAICandidateFuzzyPairs.contains("相邻字母错序") == typo
+                            && Bundle.main.url(forResource: snapshot.schemaIdentifier + ".schema", withExtension: "yaml",
+                                               subdirectory: "RimeData") != nil
+                    }
+                }
+            }),
+            ("mixed_pinyin_resources", [PinyinInputScheme.flypy, .ziranma].allSatisfy { scheme in
+                let snapshot = PinyinPreferencesSnapshot(inputScheme: scheme, fuzzyMode: .precise,
+                    abbreviationEnabled: false, typoCorrectionEnabled: false, fullPinyinCompatible: true)
+                return snapshot.schemaIdentifier.hasSuffix("_mixed")
+                    && Bundle.main.url(forResource: snapshot.schemaIdentifier + ".schema", withExtension: "yaml",
+                                       subdirectory: "RimeData") != nil
+            }),
             ("input_languages", Set(NiInputLanguage.allCases.map(\.rawValue)) == Set([
                 "zh-Hans",
                 "ja",
@@ -690,6 +854,56 @@ if CommandLine.arguments.contains("--diagnose-updater") {
     exit(EXIT_SUCCESS)
 }
 
+if let previewArgument = CommandLine.arguments.firstIndex(of: "--render-diagnostics-preview") {
+    guard CommandLine.arguments.indices.contains(previewArgument + 1) else { reportFailure("Missing preview output path") }
+    let application = NSApplication.shared
+    application.setActivationPolicy(.prohibited)
+    do {
+        try MainActor.assumeIsolated {
+            var snapshot = InputSourceHealthReader.capture()
+            if let index = CommandLine.arguments.firstIndex(of: "--preview-source-state") {
+                guard CommandLine.arguments.indices.contains(index + 1) else { reportFailure("Missing preview state") }
+                let state = CommandLine.arguments[index + 1]
+                guard ["unknown", "inconsistent", "disabled"].contains(state) else { reportFailure("Unknown preview state") }
+                snapshot = InputSourceHealthSnapshot(parentRegistered: true, modeRegistered: true,
+                    modeEnabled: state != "disabled", modeSelectable: true, modeSelected: false,
+                    preferences: .init(modern: state == "unknown" ? .unavailable : .absent, legacy: .unavailable))
+            }
+            try DiagnosticsSettingsView.renderDiagnosticPreview(to: URL(fileURLWithPath: CommandLine.arguments[previewArgument + 1]),
+                snapshot: snapshot)
+            print("diagnostics_preview_source_health=\(snapshot.status.rawValue)")
+        }
+    } catch { reportFailure("Diagnostics settings preview failed: \(error.localizedDescription)") }
+    exit(EXIT_SUCCESS)
+}
+
+if let previewArgument = CommandLine.arguments.firstIndex(of: "--render-personal-lexicon-preview") {
+    guard CommandLine.arguments.indices.contains(previewArgument + 1) else { reportFailure("Missing preview output path") }
+    NSApplication.shared.setActivationPolicy(.prohibited)
+    try MainActor.assumeIsolated {
+        try PersonalLexiconSettingsView.renderDiagnosticPreview(to: URL(fileURLWithPath: CommandLine.arguments[previewArgument + 1]))
+    }
+    exit(EXIT_SUCCESS)
+}
+
+if let previewArgument = CommandLine.arguments.firstIndex(of: "--render-pinyin-preview") {
+    guard CommandLine.arguments.indices.contains(previewArgument + 1) else {
+        reportFailure("Missing output path for --render-pinyin-preview")
+    }
+    let application = NSApplication.shared
+    application.setActivationPolicy(.prohibited)
+    do {
+        try MainActor.assumeIsolated {
+            try PinyinSettingsView.renderDiagnosticPreview(to: URL(
+                fileURLWithPath: CommandLine.arguments[previewArgument + 1]
+            ))
+        }
+    } catch {
+        reportFailure("Pinyin settings preview failed: \(error.localizedDescription)")
+    }
+    exit(EXIT_SUCCESS)
+}
+
 if let previewArgument = CommandLine.arguments.firstIndex(
     of: "--render-candidate-preview"
 ) {
@@ -704,7 +918,10 @@ if let previewArgument = CommandLine.arguments.firstIndex(
     do {
         try MainActor.assumeIsolated {
             try CandidateWindowController.renderDiagnosticPreview(to: outputURL,
-                longTranslation: CommandLine.arguments.contains("--long-translation"))
+                longTranslation: CommandLine.arguments.contains("--long-translation"),
+                pendingTranslation: CommandLine.arguments.contains("--pending-translation"),
+                personalCompletion: CommandLine.arguments.contains("--personal-completion"),
+                crowded: CommandLine.arguments.contains("--crowded-mixed"))
         }
     } catch {
         reportFailure(
@@ -712,18 +929,6 @@ if let previewArgument = CommandLine.arguments.firstIndex(
         )
     }
     print("candidate_preview=\(outputURL.path)")
-    exit(EXIT_SUCCESS)
-}
-
-if CommandLine.arguments.contains("--show-settings") {
-    let application = NSApplication.shared
-    application.setActivationPolicy(.accessory)
-    MainActor.assumeIsolated {
-        LocalModelCenter.shared.startIfNeeded()
-        _ = SoftwareUpdateController.shared
-        SettingsWindowController.shared.show()
-    }
-    application.run()
     exit(EXIT_SUCCESS)
 }
 

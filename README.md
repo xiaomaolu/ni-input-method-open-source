@@ -11,9 +11,11 @@ Ni 是以本地中文输入为基础的 macOS 输入法，提供可选的 AI 候
 - **来源与许可：** [第三方说明](THIRD_PARTY_NOTICES.md) · [技术来源与致谢](docs/guide/sources-and-credits.md)
 - **维护者：** [开源准备清单](docs/OPEN_SOURCE_READINESS.md)
 
+[0.3.30（b81）发布核对与已知问题](docs/RELEASE_0.3.30.md)
+
 Ni 自有代码采用 [MIT License](LICENSE)，版权署名为公开维护者账号 xiaomaolu。第三方组件和词库继续遵循各自许可，详见[第三方说明](THIRD_PARTY_NOTICES.md)。
 
-Ni输入法 is a lightweight, native macOS input method. Version 0.3.21 integrates
+Ni输入法 is a lightweight, native macOS input method. Version 0.3.30 integrates
 librime with a layered Simplified Chinese pinyin dictionary, selectable fuzzy
 pinyin, local user-frequency learning, Chinese punctuation, full-width symbols,
 and pinyin-matched Emoji. It
@@ -58,7 +60,7 @@ pinyin composition inline and a configurable native candidate window near the
 cursor. Fresh installations use the vertical candidate layout by default;
 existing users keep their saved layout preference.
 
-Choose the language from Ni's menu-bar submenu or from Settings > Language &
+Choose the language in Ni’s 快捷设置… menu or from Settings > Language &
 Dictionary. Examples: `nihon` → `日本`, `dkssudgktpdy` → `안녕하세요`, and
 `tieengs Vieejt` → `tiếng Việt`. Space commits the highlighted candidate;
 numbers, Tab, and the arrow keys continue to work in the shared candidate
@@ -100,7 +102,7 @@ Create the local release image with:
 ./script/package_release.sh
 ```
 
-This produces `dist/Ni输入法-0.3.21.dmg`, containing a package that installs Ni输入法
+This produces `dist/Ni输入法-0.3.30.dmg`, containing a package that installs Ni输入法
 in `/Library/Input Methods`. The app and DMG use Developer ID Application, and
 the installer package uses Developer ID Installer. Release builds are universal
 `arm64 + x86_64` binaries. Neither a clean installation nor an update requests
@@ -151,8 +153,8 @@ After creating the release DMG, prepare the two online update assets with:
 ```
 
 Upload `dist/NiInputMethod-<version>.pkg` and `dist/appcast.xml` to the public
-binary-only repository's matching `v<version>` GitHub release. Public source
-and binary releases are maintained separately; the feed and package must be reachable without a GitHub login
+binary-only repository's matching `v<version>` GitHub release. Source code may
+remain private; the feed and package must be reachable without a GitHub login
 for installed copies to update.
 
 ## Current milestone
@@ -189,8 +191,8 @@ has priority over optional network translation, so two requests do not compete
 for the same provider. The position is no longer a preference: old saved values
 are migrated automatically, and Rime's original first candidate always remains
 first. A matching later local candidate moves into the AI slot while
-retaining Rime learning; a match with the first candidate is displayed as a
-separate badged AI reference in second place. Tab can explicitly refresh that
+retaining Rime learning; agreement with the first candidate marks that row
+without inserting a duplicate. Tab can explicitly refresh that
 reference; it is not required for ordinary use or translation.
 
 The AI request follows the selected pinyin fuzzy mode instead of applying a

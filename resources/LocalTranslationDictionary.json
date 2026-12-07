@@ -132,5 +132,14 @@
   {"source":"网址","targets":["URL"]},
   {"source":"苹果桌面系统","targets":["macOS"]},
   {"source":"微软桌面系统","targets":["Windows"]},
-  {"source":"角色扮演","targets":["cosplay","role-playing"]}
+  {"source":"角色扮演","targets":["cosplay","role-playing"]},
+  {"source":"反以","targets":["instead use"]},
+  {"source":"犯意","targets":["criminal intent"]},
+  {"source":"楼栋","targets":["building"]},
+  {"source":"楼栋号","targets":["building number"]},
+  {"source":"门禁卡","targets":["access card"]},
+  {"source":"取件码","targets":["pickup code"]},
+  {"source":"快递柜","targets":["parcel locker"]},
+  {"source":"电梯厅","targets":["elevator lobby"]},
+  {"source":"单元门","targets":["building entrance"]}
 ]

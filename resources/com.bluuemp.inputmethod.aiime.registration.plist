@@ -2,20 +2,20 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>Label</key>
-    <string>com.bluuemp.inputmethod.aiime.registration</string>
-    <key>ProgramArguments</key>
-    <array>
-        <string>/Library/Input Methods/AIIME.app/Contents/MacOS/AIIME</string>
-        <string>--ensure-input-source-registration</string>
-    </array>
-    <key>RunAtLoad</key>
-    <true/>
-    <key>LimitLoadToSessionType</key>
-    <string>Aqua</string>
-    <key>ProcessType</key>
-    <string>Background</string>
-    <key>ThrottleInterval</key>
-    <integer>10</integer>
+	<key>Label</key>
+	<string>com.bluuemp.inputmethod.aiime.registration</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/Applications/Ni输入法.app/Contents/MacOS/NiMenuBar</string>
+		<string>--login</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>LimitLoadToSessionType</key>
+	<string>Aqua</string>
+	<key>ProcessType</key>
+	<string>Background</string>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
 </dict>
 </plist>

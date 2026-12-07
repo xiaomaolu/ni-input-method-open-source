@@ -19,10 +19,11 @@
                 client:(nullable id)client;
 - (BOOL)aiimeCommandNamed:(NSString *)selectorName
                    client:(nullable id)client;
+- (void)showQuickSettings:(id)sender;
+- (NSMenu *)quickSettingsMenu;
 - (NSMenu *)aiimeMenuForClient:(nullable id)client;
 - (BOOL)aiimeSelectInputLanguageWithIdentifier:(NSString *)identifier
                                          client:(nullable id)client;
-- (BOOL)aiimeToggleTranslationInputModeWithClient:(nullable id)client;
 - (void)aiimeShowPreferencesWithClient:(nullable id)client;
 - (void)aiimeOpenUserDataDirectoryWithClient:(nullable id)client;
 - (void)aiimeHidePalettes;
@@ -147,44 +148,7 @@ static os_log_t AIIMEControllerLog(void) {
   return menu != nil ? menu : [super menu];
 }
 
-- (void)toggleTranslationInputMode:(id)sender {
-  BOOL enabled = [_inputSession
-      aiimeToggleTranslationInputModeWithClient:[self client]];
-
-  NSMenuItem *menuItem = nil;
-  if ([sender isKindOfClass:[NSMenuItem class]]) {
-    menuItem = (NSMenuItem *)sender;
-  } else if ([sender isKindOfClass:[NSDictionary class]]) {
-    id candidate = [(NSDictionary *)sender objectForKey:kIMKCommandMenuItemName];
-    if ([candidate isKindOfClass:[NSMenuItem class]]) {
-      menuItem = (NSMenuItem *)candidate;
-    }
-  }
-  menuItem.state = enabled ? NSControlStateValueOn : NSControlStateValueOff;
-  menuItem.title = enabled ? @"持续翻译输入模式　　开"
-                           : @"持续翻译输入模式　　关";
-  menuItem.badge = [[[NSMenuItemBadge alloc]
-      initWithString:(enabled ? @"开" : @"关")] autorelease];
-}
-
-- (void)selectInputLanguage:(id)sender {
-  NSMenuItem *menuItem = nil;
-  if ([sender isKindOfClass:[NSMenuItem class]]) {
-    menuItem = (NSMenuItem *)sender;
-  } else if ([sender isKindOfClass:[NSDictionary class]]) {
-    id candidate = [(NSDictionary *)sender objectForKey:kIMKCommandMenuItemName];
-    if ([candidate isKindOfClass:[NSMenuItem class]]) {
-      menuItem = (NSMenuItem *)candidate;
-    }
-  }
-  NSString *identifier = [menuItem.representedObject isKindOfClass:NSString.class]
-      ? (NSString *)menuItem.representedObject
-      : nil;
-  if (identifier.length > 0) {
-    [_inputSession aiimeSelectInputLanguageWithIdentifier:identifier
-                                                    client:[self client]];
-  }
-}
+- (void)showQuickSettings:(id)sender { [_inputSession showQuickSettings:sender]; }
 
 - (void)showPreferences:(id)sender {
   [_inputSession
@@ -571,24 +535,20 @@ BOOL AIIMEVerifyInputSessionBridge(NSString **errorMessage) {
       [session aiimeDiagnosticAsyncCandidateStability];
 
   NSMenu *menu = [session aiimeMenuForClient:client];
-  NSMenuItem *languageMenuItem = [menu itemAtIndex:0];
-  NSMenuItem *translationMenuItem = [menu itemAtIndex:1];
-  BOOL menuReady = menu.numberOfItems >= 7 &&
+  NSMenu *quick = [session quickSettingsMenu];
+  NSMenuItem *languageMenuItem = [quick itemAtIndex:0];
+  NSMenuItem *translationMenuItem = [quick itemAtIndex:1];
+  BOOL menuReady = menu.numberOfItems >= 6 && [menu itemAtIndex:0].action == @selector(showQuickSettings:) &&
       languageMenuItem.submenu.numberOfItems == 4 &&
-      [[[languageMenuItem.submenu itemAtIndex:0] representedObject]
-          isEqualToString:@"zh-Hans"] &&
-      [[languageMenuItem.submenu itemAtIndex:0] action] ==
-          NSSelectorFromString(@"selectInputLanguage:") &&
-      [[languageMenuItem.submenu itemAtIndex:0] target] == session &&
       [languageMenuItem.submenu itemAtIndex:0].state == NSControlStateValueOn &&
-      [translationMenuItem action] ==
-          NSSelectorFromString(@"toggleTranslationInputMode:") &&
-      [translationMenuItem target] == session &&
+      [languageMenuItem.submenu itemAtIndex:0].action == @selector(performNiMenuCommand:) &&
+      translationMenuItem.submenu.numberOfItems == 2 &&
       [translationMenuItem.title hasSuffix:@"关"] &&
-      [translationMenuItem.badge.stringValue isEqualToString:@"关"] &&
-      [[menu itemAtIndex:3] action] == @selector(showPreferences:) &&
-      [[menu itemAtIndex:4] action] == NSSelectorFromString(@"checkForUpdates:") &&
-      [[menu itemAtIndex:6] action] == @selector(openUserDataDirectory:);
+      [quick itemAtIndex:2].submenu.numberOfItems == 2 &&
+      [quick itemAtIndex:3].submenu.numberOfItems == 7 &&
+      [[menu itemAtIndex:2] action] == @selector(showPreferences:) &&
+      [[menu itemAtIndex:3] action] == NSSelectorFromString(@"checkForUpdates:") &&
+      [[menu itemAtIndex:5] action] == @selector(openUserDataDirectory:);
 
   NSEvent *pasteEvent = AIIMEDiagnosticKeyEvent(
       @"v", NSEventModifierFlagCommand);
@@ -903,29 +863,31 @@ BOOL AIIMEVerifyInputSessionBridge(NSString **errorMessage) {
                          client:translationInputClient] &&
       reverseTranslationReady;
   translationInputReady = translationInputReady && reverseTranslationReady;
+  NSString *beforeDirect = [[translationInputClient.insertedText copy] autorelease];
+  [session aiimeInputText:@"GPU5" key:0 modifiers:0 client:translationInputClient];
+  BOOL directsToSource = [session aiimeCommandNamed:@"insertNewline:" client:translationInputClient];
+  [session aiimeInputText:@"CPU" key:0 modifiers:0 client:translationInputClient];
+  [session aiimeInputText:@"," key:0 modifiers:0 client:translationInputClient];
+  translationInputReady = translationInputReady && directsToSource && [beforeDirect isEqual:translationInputClient.insertedText];
+  BOOL committedSource = [session aiimeInputText:@"\r" key:36 modifiers:NSEventModifierFlagShift client:translationInputClient];
+  translationInputReady = translationInputReady && committedSource && [translationInputClient.insertedText isEqual:@"GPU5CPU,"];
+
   for (NSUInteger index = 0; index < 3; index++) {
     NSEvent *event = AIIMEDiagnosticKeyEvent(@" ", 0);
     translationInputReady = event != nil &&
         [session aiimeHandleEvent:event client:translationInputClient] &&
         translationInputReady;
   }
-  NSMenu *translationInputMenu =
-      [session aiimeMenuForClient:translationInputClient];
-  translationInputReady = translationInputReady &&
-      [translationInputMenu itemAtIndex:1].state == NSControlStateValueOff;
-  NSMenuItem *translationInputMenuItem = [translationInputMenu itemAtIndex:1];
-  BOOL menuToggleOn = [NSApp sendAction:translationInputMenuItem.action
-                                     to:translationInputMenuItem.target
-                                   from:translationInputMenuItem] &&
-      translationInputMenuItem.state == NSControlStateValueOn &&
-      [translationInputMenuItem.title hasSuffix:@"开"] &&
-      [translationInputMenuItem.badge.stringValue isEqualToString:@"开"];
-  BOOL menuToggleOff = [NSApp sendAction:translationInputMenuItem.action
-                                      to:translationInputMenuItem.target
-                                    from:translationInputMenuItem] &&
-      translationInputMenuItem.state == NSControlStateValueOff &&
-      [translationInputMenuItem.title hasSuffix:@"关"] &&
-      [translationInputMenuItem.badge.stringValue isEqualToString:@"关"];
+  [session aiimeMenuForClient:translationInputClient];
+  NSMenu *translationInputMenu = [session quickSettingsMenu];
+  NSMenu *choices = [translationInputMenu itemAtIndex:1].submenu;
+  NSMenuItem *on = [choices itemWithTitle:@"开"];
+  NSMenuItem *off = [choices itemWithTitle:@"关"];
+  BOOL menuToggleOn = off.state == NSControlStateValueOn &&
+      [NSApp sendAction:on.action to:on.target from:on] &&
+      [[session quickSettingsMenu] itemAtIndex:1].submenu.itemArray.firstObject.state == NSControlStateValueOn;
+  BOOL menuToggleOff = [NSApp sendAction:off.action to:off.target from:off] &&
+      [[session quickSettingsMenu] itemAtIndex:1].submenu.itemArray.lastObject.state == NSControlStateValueOn;
   translationInputReady = translationInputReady && menuToggleOn && menuToggleOff;
 
   [defaults setObject:@"inlineReplacement"
@@ -959,6 +921,13 @@ BOOL AIIMEVerifyInputSessionBridge(NSString **errorMessage) {
       inlineTranslationClient.insertTextCallCount == 1 &&
       inlineTranslationClient.commandCallCount == 2 &&
       inlineTranslationClient.markedText.length == 0;
+  fprintf(stderr, "inline_mock_result=triple_space ready=%d text_matches=%d inserted_matches=%d insert_calls=%lu command_calls=%lu marked_length=%lu deadline_expired=%d\n",
+      inlineTranslationReady, [inlineTranslationClient.documentText isEqualToString:@"test"],
+      [inlineTranslationClient.insertedText isEqualToString:@"test"],
+      (unsigned long)inlineTranslationClient.insertTextCallCount,
+      (unsigned long)inlineTranslationClient.commandCallCount,
+      (unsigned long)inlineTranslationClient.markedText.length,
+      inlineTranslationDeadline.timeIntervalSinceNow <= 0);
 
   [defaults setObject:@"controlOptionT"
                forKey:inlineTranslationShortcutKey];
@@ -986,6 +955,12 @@ BOOL AIIMEVerifyInputSessionBridge(NSString **errorMessage) {
       directInlineTranslationClient.insertTextCallCount == 1 &&
       directInlineTranslationClient.commandCallCount == 2 &&
       directInlineTranslationClient.markedText.length == 0;
+  fprintf(stderr, "inline_mock_result=shortcut ready=%d text_matches=%d insert_calls=%lu command_calls=%lu marked_length=%lu deadline_expired=%d\n",
+      directInlineTranslationReady, [directInlineTranslationClient.documentText isEqualToString:@"test"],
+      (unsigned long)directInlineTranslationClient.insertTextCallCount,
+      (unsigned long)directInlineTranslationClient.commandCallCount,
+      (unsigned long)directInlineTranslationClient.markedText.length,
+      directInlineTranslationDeadline.timeIntervalSinceNow <= 0);
   BOOL syntheticSelectionPassThrough =
       [session aiimeVerifySyntheticSelectionPassThroughWithClient:
           directInlineTranslationClient];
@@ -1139,4 +1114,154 @@ BOOL AIIMEVerifyInputSessionBridge(NSString **errorMessage) {
       englishReady && translationInputReady && inlineTranslationReady &&
       directInlineTranslationReady && syntheticSelectionPassThrough &&
       symbolPaletteReady && multilingualReady;
+}
+
+BOOL AIIMEVerifyPersonalCompletionBridge(NSString **errorMessage) {
+  [NSApplication sharedApplication];
+  id<AIIMEInputSessionHandling> session = [[NSClassFromString(@"AIIMEInputSession") alloc] init];
+  AIIMEDiagnosticTextClient *client = [[AIIMEDiagnosticTextClient alloc] init];
+  // Exercise the numbered candidate a user can actually see and commit.
+  NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+  id previousCount = [[defaults objectForKey:@"candidate.count"] retain];
+  [defaults setInteger:5 forKey:@"candidate.count"];
+  AIIMEDiagnosticTextClient *shiClient = [[AIIMEDiagnosticTextClient alloc] init];
+  BOOL ready = [session aiimeInputText:@"shi" key:0 modifiers:0 client:shiClient];
+  NSArray *shiRows = [session aiimeDiagnosticCandidatePresentation];
+  NSUInteger shiIndex = [shiRows indexOfObjectPassingTest:^BOOL(NSString *row, NSUInteger idx, BOOL *stop) {
+    return [row hasPrefix:@"屎\t"];
+  }];
+  if (shiIndex < 5) {
+    NSString *digit = [NSString stringWithFormat:@"%lu", (unsigned long)shiIndex + 1];
+    ready = [session aiimeInputText:digit key:0 modifiers:0 client:shiClient] && ready;
+  }
+  ready = ready && [shiClient.documentText isEqualToString:@"屎"];
+  [session aiimeDeactivateWithClient:shiClient];
+  [shiClient release];
+  if (previousCount) [defaults setObject:previousCount forKey:@"candidate.count"];
+  else [defaults removeObjectForKey:@"candidate.count"];
+  [previousCount release];
+  id previousQuick = [[defaults objectForKey:@"shortcut.quickSendEnabled"] retain];
+  [defaults setBool:NO forKey:@"shortcut.quickSendEnabled"];
+  // AppKit clients may supply the shifted glyph or the unshifted key equivalent.
+  for (NSString *keyEquivalent in @[@"2", @"@"]) {
+    AIIMEDiagnosticTextClient *mail = [[AIIMEDiagnosticTextClient alloc] init];
+    for (NSString *letter in @[@"b", @"l", @"u", @"u", @"e"]) {
+      [session aiimeHandleEvent:AIIMEDiagnosticKeyEvent(letter, 0) client:mail];
+    }
+    NSEvent *at = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
+        modifierFlags:NSEventModifierFlagShift timestamp:0 windowNumber:0 context:nil
+        characters:@"@" charactersIgnoringModifiers:keyEquivalent isARepeat:NO keyCode:19];
+    BOOL handledAt = [session aiimeHandleEvent:at client:mail];
+    BOOL keptDraft = handledAt && [mail.markedText isEqualToString:@"bluue@"] && mail.insertedText.length == 0;
+    [session aiimeInputText:@"example.com" key:0 modifiers:0 client:mail];
+    BOOL consumedReturn = [session aiimeCommandNamed:@"insertNewline:" client:mail];
+    BOOL ok = keptDraft && consumedReturn && [mail.documentText isEqualToString:@"bluue@example.com"];
+    [session aiimeDeactivateWithClient:mail]; [mail release];
+    if (!ok) {
+      if (errorMessage) *errorMessage = [NSString stringWithFormat:@"Shift+2 failed: keyEquivalent=%@ keptDraft=%d consumedReturn=%d", keyEquivalent, keptDraft, consumedReturn];
+      [previousQuick release]; [client release]; [session release]; return NO;
+    }
+  }
+  for (NSString *literal in @[@"hello", @"ChatGPT", @"GPT-5", @"A320", @"QA_42", @"team@site.example"]) {
+    AIIMEDiagnosticTextClient *mixed = [[AIIMEDiagnosticTextClient alloc] init];
+    BOOL typed = [session aiimeInputText:literal key:0 modifiers:0 client:mixed];
+    BOOL consumed = [session aiimeCommandNamed:@"insertNewline:" client:mixed];
+    if (!typed || !consumed || ![mixed.documentText isEqualToString:literal]) {
+      if (errorMessage) *errorMessage = [NSString stringWithFormat:@"Return on %@ produced %@, consumed=%d", literal, mixed.documentText, consumed];
+      [session aiimeDeactivateWithClient:mixed]; [mixed release]; [previousQuick release];
+      [client release]; [session release]; return NO;
+    }
+    [session aiimeDeactivateWithClient:mixed];
+    [mixed release];
+  }
+  AIIMEDiagnosticTextClient *edited = [[AIIMEDiagnosticTextClient alloc] init];
+  [session aiimeInputText:@"GPT6" key:0 modifiers:0 client:edited];
+  [session aiimeCommandNamed:@"deleteBackward:" client:edited];
+  [session aiimeInputText:@"5" key:0 modifiers:0 client:edited];
+  [session aiimeInputText:@"," key:0 modifiers:0 client:edited];
+  [session aiimeInputText:@"Test" key:0 modifiers:0 client:edited];
+  [session aiimeCommandNamed:@"cancelOperation:" client:edited];
+  ready = ready && [edited.documentText isEqualToString:@"GPT5,"];
+  [session aiimeDeactivateWithClient:edited]; [edited release];
+  AIIMEDiagnosticTextClient *recover = [[AIIMEDiagnosticTextClient alloc] init];
+  [session aiimeInputText:@"shi@" key:0 modifiers:0 client:recover];
+  [session aiimeCommandNamed:@"deleteBackward:" client:recover];
+  NSString *firstPinyin = [[[[session aiimeDiagnosticCandidatePresentation] firstObject] componentsSeparatedByString:@"\t"] firstObject];
+  [session aiimeInputText:@"1" key:0 modifiers:0 client:recover];
+  BOOL recovered = firstPinyin.length > 0 && ![firstPinyin isEqualToString:@"shi"] && [recover.documentText isEqualToString:firstPinyin];
+  ready = ready && recovered;
+  [session aiimeDeactivateWithClient:recover]; [recover release];
+  [defaults setBool:YES forKey:@"shortcut.quickSendEnabled"];
+  AIIMEDiagnosticTextClient *quick = [[AIIMEDiagnosticTextClient alloc] init];
+  [session aiimeInputText:@"GPT5" key:0 modifiers:0 client:quick];
+  BOOL forwardsReturn = ![session aiimeCommandNamed:@"insertNewline:" client:quick];
+  ready = ready && forwardsReturn && [quick.documentText isEqualToString:@"GPT5"];
+  [session aiimeDeactivateWithClient:quick]; [quick release];
+  if (previousQuick) [defaults setObject:previousQuick forKey:@"shortcut.quickSendEnabled"];
+  else [defaults removeObjectForKey:@"shortcut.quickSendEnabled"];
+  [previousQuick release];
+  for (NSInteger repeat = 0; repeat < 2 && ready; repeat++) {
+    ready = [session aiimeInputText:@"bluue@example.com" key:0 modifiers:0 client:client];
+    ready = [session aiimeInputText:@" " key:49 modifiers:0 client:client] && ready;
+  }
+  ready = ready && [client.documentText isEqualToString:@"bluue@example.com bluue@example.com "];
+  ready = [session aiimeInputText:@"bluu" key:0 modifiers:0 client:client] && ready;
+  NSArray<NSString *> *rows = [session aiimeDiagnosticCandidatePresentation];
+  NSInteger emailIndex = NSNotFound;
+  for (NSInteger index = 0; index < rows.count; index++) {
+    if ([rows[index] hasPrefix:@"bluue@example.com\t"]) { emailIndex = index; break; }
+  }
+  ready = ready && emailIndex != NSNotFound;
+  [session aiimeDeactivateWithClient:client];
+  AIIMEDiagnosticTextClient *completed = [[AIIMEDiagnosticTextClient alloc] init];
+  [session aiimeInputText:@"Bluu" key:0 modifiers:0 client:completed];
+  NSArray *directRows = [session aiimeDiagnosticCandidatePresentation];
+  NSUInteger completionIndex = [directRows indexOfObjectPassingTest:^BOOL(NSString *row, NSUInteger idx, BOOL *stop) {
+    return [row hasPrefix:@"bluue@example.com\t"];
+  }];
+  if (completionIndex < directRows.count) {
+    for (NSUInteger i = 0; i < completionIndex; i++) [session aiimeCommandNamed:@"moveRight:" client:completed];
+    [session aiimeInputText:@"," key:0 modifiers:0 client:completed];
+  }
+  ready = ready && [completed.documentText isEqualToString:@"bluue@example.com,"];
+  [session aiimeDeactivateWithClient:completed]; [completed release];
+  [[NSUserDefaults standardUserDefaults] setBool:NO forKey:@"personalEnglishLearningEnabled"];
+  AIIMEDiagnosticTextClient *disabledClient = [[AIIMEDiagnosticTextClient alloc] init];
+  for (NSInteger repeat = 0; repeat < 2; repeat++) {
+    [session aiimeInputText:@"unlearned@example.net" key:0 modifiers:0 client:disabledClient];
+    [session aiimeInputText:@" " key:49 modifiers:0 client:disabledClient];
+  }
+  [session aiimeInputText:@"unlearned" key:0 modifiers:0 client:disabledClient];
+  rows = [session aiimeDiagnosticCandidatePresentation];
+  for (NSString *row in rows) {
+    if ([row hasPrefix:@"unlearned@example.net\t"]) { ready = NO; }
+  }
+  [session aiimeDeactivateWithClient:disabledClient];
+  [disabledClient release];
+  AIIMEDiagnosticTextClient *aliasClient = [[AIIMEDiagnosticTextClient alloc] init];
+  ready = [session aiimeInputText:@"yx" key:0 modifiers:0 client:aliasClient] && ready;
+  rows = [session aiimeDiagnosticCandidatePresentation];
+  NSInteger aliasIndex = NSNotFound;
+  for (NSInteger index = 0; index < rows.count; index++) {
+    if ([rows[index] hasPrefix:@"owner@example.com\t"]) { aliasIndex = index; break; }
+  }
+  if (aliasIndex != NSNotFound) {
+    for (NSInteger index = 0; index < aliasIndex; index++) {
+      [session aiimeCommandNamed:@"moveDown:" client:aliasClient];
+    }
+    [session aiimeInputText:@" " key:49 modifiers:0 client:aliasClient];
+  }
+  ready = ready && aliasIndex != NSNotFound
+      && [aliasClient.insertedText hasPrefix:@"owner@example.com"];
+  [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"personalEnglishLearningEnabled"];
+  [session aiimeDeactivateWithClient:aliasClient];
+  [session aiimeHidePalettes];
+  if (!ready && errorMessage != NULL) {
+    *errorMessage = [NSString stringWithFormat:@"Personal completion callbacks failed: email=%ld alias=%ld recovered=%d quick=%d completedIndex=%lu",
+        (long)emailIndex, (long)aliasIndex, recovered, forwardsReturn, (unsigned long)completionIndex];
+  }
+  [aliasClient release];
+  [client release];
+  [session release];
+  return ready;
 }

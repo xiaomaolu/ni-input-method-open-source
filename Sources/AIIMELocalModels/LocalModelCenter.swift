@@ -97,16 +97,23 @@ public final class LocalModelCenter: ObservableObject {
         tasks[model.id] = Task { [weak self] in
             do {
                 try files.prepare(model)
-                let destination = try files.partialURL(model)
-                if files.partialSize(model) != model.byteCount {
-                    let transfer = LocalModelDownload(model: model, destination: destination) { [weak self] bytes in
-                        Task { @MainActor [weak self] in
-                            guard let self, self.transferIDs[model.id] == identifier,
-                                  case .downloading = self.transfers[model.id] else { return }
-                            self.transfers[model.id] = .downloading(bytes)
+                let payload = try files.partialURL(model)
+                var completed: Int64 = 0
+                for part in model.downloadParts {
+                    let destination = model.artifacts == nil ? payload
+                        : payload.appendingPathComponent(URL(fileURLWithPath: part.filename).lastPathComponent)
+                    let offset = completed
+                    if LocalModelFiles.size(destination) != part.byteCount {
+                        let transfer = LocalModelDownload(model: part, destination: destination) { [weak self] bytes in
+                            Task { @MainActor [weak self] in
+                                guard let self, self.transferIDs[model.id] == identifier,
+                                      case .downloading = self.transfers[model.id] else { return }
+                                self.transfers[model.id] = .downloading(offset + bytes)
+                            }
                         }
+                        try await transfer.run()
                     }
-                    try await transfer.run()
+                    completed += part.byteCount
                 }
                 try Task.checkCancellation()
                 guard self?.transferIDs[model.id] == identifier else { return }
@@ -204,8 +211,7 @@ public final class LocalModelCenter: ObservableObject {
             let start = Date()
             do {
                 let result = try await OpenAICompatibleClient(configuration: config, timeout: 15).complete(
-                    messages: [AIChatMessage(role: "system", content: "Translate to English. Output only the translation."),
-                               AIChatMessage(role: "user", content: "明天见。")], purpose: .translation)
+                    messages: AIStreamingTranslationGenerator.messages(text: "明天见。"), purpose: .translation)
                 try Task.checkCancellation()
                 guard let self, self.transitionID == id else { return }
                 self.testMessage = "\(result) · \(Int(Date().timeIntervalSince(start) * 1000)) ms"

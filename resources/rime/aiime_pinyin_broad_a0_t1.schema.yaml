@@ -1,0 +1,34 @@
+# Independent pinyin options. Shared engine and dictionary use the precise schema.
+__include: aiime_pinyin_precise.schema:/
+schema:
+  schema_id: aiime_pinyin_broad_a0_t1
+  name: Ni输入法
+  version: "1.1"
+__patch:
+  "speller/algebra/+":
+    - fuzz/^([zcs])h/$1/
+    - fuzz/^([zcs])/$1h/
+    - fuzz/^n/l/
+    - fuzz/^l/n/
+    - fuzz/^f/h/
+    - fuzz/^h/f/
+    - fuzz/ang$/an/
+    - fuzz/an$/ang/
+    - fuzz/eng$/en/
+    - fuzz/en$/eng/
+    - fuzz/ing$/in/
+    - fuzz/in$/ing/
+    - derive/([aeiou])ng$/$1gn/
+    - derive/ong$/on/
+    - derive/ao$/oa/
+    - derive/([iu])a(o|ng?)$/a$1$2/
+    - derive/^([zcs])h([aeiou])n(g?)$/$1hn$2$3/
+    - derive/^([zcs])h([aeiou])$/$1$2h/
+    # Accept -ue for -uo only after initials where -ue is not standard pinyin.
+    - fuzz/^([dtgkh]|[zcs]h?)uo$/$1ue/
+translator:
+  prism: aiime_pinyin_broad_a0_t1
+
+# Read-only sentence alternatives use the same keyboard layout.
+unlearned:
+  prism: aiime_pinyin_broad_a0_t1

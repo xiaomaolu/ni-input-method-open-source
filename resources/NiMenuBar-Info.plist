@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key>
+	<string>com.bluuemp.ni.menubar</string>
+	<key>CFBundleExecutable</key>
+	<string>NiMenuBar</string>
+	<key>CFBundleName</key>
+	<string>Ni输入法</string>
+	<key>CFBundleDisplayName</key>
+	<string>Ni输入法</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>0.3.23</string>
+	<key>CFBundleVersion</key>
+	<string>54</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>14.0</string>
+	<key>LSUIElement</key>
+	<true/>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>CFBundleIconFile</key>
+	<string>AIIMEAppIcon.icns</string>
+</dict>
+</plist>

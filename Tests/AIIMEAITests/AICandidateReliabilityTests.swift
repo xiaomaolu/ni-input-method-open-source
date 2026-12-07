@@ -284,3 +284,28 @@ private final class CompletionFixtureProtocol: URLProtocol, @unchecked Sendable 
     #expect(try AIStreamingTranslationGenerator.translation(from: "I was thinking…", source: "我在想……") == "I was thinking…")
     #expect(CandidateTranslationContent.complete("An unfinished…", source: "完整句子") == nil)
 }
+
+@Test func fourSyllableInputFiltersPartialHintsEvenWhenNoWholeWordIsListed() throws {
+    let messages = AICandidateGenerator.messages(context: .init(pinyin: "yan chi dui lie",
+        localCandidates: ["延迟","颜","言"]), suggestionCount: 1)
+    let local = LocalModelRequestPolicy.messages(messages, purpose: .candidate)
+    let payload = try #require(JSONSerialization.jsonObject(with: Data(local[1].content.utf8)) as? [String: Any])
+    #expect(payload["local_candidates"] as? [String] == [])
+    #expect(payload["pinyin_segments"] as? [String] == ["yan","chi","dui","lie"])
+}
+
+@Test func missingWholeWordUsesSegmentReadingsWithoutAddingDictionaryEntries() throws {
+    let messages = AICandidateGenerator.messages(context: .init(pinyin: "yan chi dui lie",
+        localCandidates: ["延迟"]), suggestionCount: 1,
+        phraseHints: ["yan chi":["延迟","盐池"], "dui lie":["队列","对立"]])
+    let local = LocalModelRequestPolicy.messages(messages, purpose: .candidate)
+    let payload = try #require(JSONSerialization.jsonObject(with: Data(local[1].content.utf8)) as? [String: Any])
+    #expect(payload["local_candidates"] as? [String] == ["延迟队列"])
+}
+
+@Test func fullySpelledChineseRejectsAddedSyllablesButAllowsWrittenErhua() {
+    let context = AICandidateRequestContext(pinyin: "kong zhi zhen yi chang", localCandidates: ["空指针异常"])
+    #expect(!AICandidateRankingPolicy.isPlausible("控制着异常一场", for: context))
+    #expect(AICandidateRankingPolicy.isPlausible("空指针异常", for: context))
+    #expect(AICandidateRankingPolicy.isPlausible("玩儿会儿", for: .init(pinyin: "wanr huir", localCandidates: [])))
+}

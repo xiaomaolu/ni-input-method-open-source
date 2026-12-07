@@ -138,3 +138,14 @@ import Testing
         ) == .strong
     )
 }
+
+@Test func emailPunctuationAcceptsBothPhysicalAndShiftedCallbacks() {
+    #expect(EnglishInputPolicy.punctuationCharacter(for: 0x23, shift: true) == "#")
+    #expect(EnglishInputPolicy.punctuationCharacter(for: 0x33, shift: true) == "#")
+    #expect(EnglishInputPolicy.punctuationCharacter(for: 0x32, shift: true) == "@")
+    #expect(EnglishInputPolicy.punctuationCharacter(for: 0x40, shift: true) == "@")
+    #expect(EnglishInputPolicy.punctuationCharacter(for: 0x2d, shift: true) == "_")
+    #expect(EnglishInputPolicy.punctuationCharacter(for: 0x5f, shift: true) == "_")
+    #expect(EnglishInputPolicy.punctuationCharacter(for: 0x3d, shift: true) == "+")
+    #expect(EnglishInputPolicy.punctuationCharacter(for: 0x2b, shift: true) == "+")
+}

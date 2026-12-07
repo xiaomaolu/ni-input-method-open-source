@@ -6,7 +6,7 @@
 
 ---
 name: ni_core
-version: "0.2"
+version: "0.3"
 sort: by_weight
 ...
 
@@ -152,3 +152,4 @@ OpenAI	openai	880000
 Codex	codex	880000
 SwiftUI	swiftui	850000
 macOS	macos	850000
+屎	shi	36000

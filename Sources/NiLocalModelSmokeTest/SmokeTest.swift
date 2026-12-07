@@ -19,8 +19,9 @@ private actor Timing {
 struct LocalModelSmokeTest {
     @MainActor
     static func main() async throws {
+        setbuf(stdout, nil)
         guard (4...6).contains(CommandLine.arguments.count) else {
-            print("Usage: NiLocalModelSmokeTest <runtime-directory> <host-executable> <model-id> [model-root] [--center-check]")
+            print("Usage: NiLocalModelSmokeTest <runtime-directory> <host-executable> <model-id> [model-root] [--center-check|--candidate-check|--gloss-check|--phrase-check]")
             return
         }
         guard let model = LocalModelCatalog.model(CommandLine.arguments[3]) else {
@@ -40,6 +41,87 @@ struct LocalModelSmokeTest {
         print("model=\(model.id) startup_ms=\(Int(Date().timeIntervalSince(start) * 1000))")
         do {
             let client = OpenAICompatibleClient(configuration: config, timeout: 30)
+            if CommandLine.arguments.last == "--phrase-check" {
+                let phraseSources = ["还没收到", "不用着急", "帮我看一下", "这件事先放一放", "我不是这个意思",
+                               "有点意思", "差不多就行", "方便的时候回复我", "明天下午三点开会",
+                               "请在十分钟后提醒我", "这个价格有点贵", "我差点没赶上车",
+                               "不是今天，是明天", "我已经发给你了", "你能再说一遍吗", "暂时不用处理", "别忘了带钥匙",
+                               "这个问题还没解决", "请把文件发给她", "我们可能会晚到十分钟",
+                               "Don't send it yet.", "Please call me tomorrow.", "I didn't mean that.",
+                               "It takes about ten minutes.", "Could you take another look?", "No rush."]
+                for source in phraseSources where !model.isOpus || LocalModelRequestPolicy.translationTarget(for: source) == "English" {
+                    for variant in model.supportsCandidates ? ["baseline", "current"] : ["current"] {
+                        let instruction = LocalModelRequestPolicy.translationTarget(for: source) == "English"
+                            ? "将用户的中文翻译成英文，只输出英文译文。"
+                            : "将用户的英文翻译成简体中文，只输出中文译文。"
+                        let messages: [AIChatMessage] = variant == "current"
+                            ? LocalCandidateGlossGenerator.messages(source: source, model: config.model)
+                            : [.init(role: "system", content: instruction), .init(role: "user", content: source)]
+                        let started = Date()
+                        do {
+                            let response = try await client.complete(messages: messages, purpose: .translation)
+                            let valid = (try? LocalCandidateGlossGenerator.translation(from: response, source: source)) != nil
+                            let record: [String: Any] = ["source": source, "prompt": variant,
+                                "response": response, "validFormat": valid,
+                                "milliseconds": Int(Date().timeIntervalSince(started) * 1_000)]
+                            let data = try JSONSerialization.data(withJSONObject: record, options: [.sortedKeys])
+                            print(String(decoding: data, as: UTF8.self))
+                        } catch {
+                            print("phrase_failure source=\(source) variant=\(variant) error=\(AIRequestFailure(error).rawValue)")
+                        }
+                    }
+                }
+                if !model.supportsCandidates {
+                    let source = "请在十分钟后提醒我"
+                    let manual = try await client.complete(messages: AITranslationGenerator.messages(text: source), purpose: .translation)
+                    guard try !AITranslationGenerator.translations(from: manual).isEmpty else { throw AIClientError.invalidResponse }
+                    let timing = Timing()
+                    let streamed = try await client.stream(messages: AIStreamingTranslationGenerator.messages(text: source), purpose: .translation) { _ in
+                        await timing.mark()
+                    }
+                    _ = try AIStreamingTranslationGenerator.translation(from: streamed, source: source)
+                    guard await timing.first != nil else { throw AIClientError.invalidResponse }
+                    print("translation_manual=\(manual) streaming=\(streamed) streaming_callback=true")
+                }
+                await runtime.stop()
+                print("runtime_stopped=\(!runtime.isRunning)")
+                return
+            }
+            if CommandLine.arguments.last == "--gloss-check" {
+                for words in [["这么多", "这么", "這麼", "这麽"],
+                              ["萝卜", "保险", "价格", "会议", "登录", "明天", "文件", "谢谢", "帮助"]] {
+                    let started = Date()
+                    var translations: [AIPageTranslation] = []
+                    let failures = TranslationFailureCache()
+                    for attempt in 0...1 {
+                        let missing = words.filter { source in !translations.contains { $0.source == source } }
+                        guard !missing.isEmpty else { break }
+                        var received: [AIPageTranslation] = []
+                        for source in missing {
+                            let response = try await client.complete(
+                                messages: LocalCandidateGlossGenerator.messages(source: source, model: config.model), purpose: .translation
+                            )
+                            if let item = try? LocalCandidateGlossGenerator.translation(from: response, source: source) {
+                                received.append(item)
+                            }
+                        }
+                        translations += received
+                        for source in missing where !received.contains(where: { $0.source == source }) {
+                            failures.recordFailure(source)
+                        }
+                        print("gloss_attempt=\(attempt) received=\(received.count)/\(missing.count)")
+                        if let delay = failures.automaticRetryDelay(for: missing, attempt: attempt) {
+                            try await Task.sleep(for: .seconds(delay))
+                        }
+                    }
+                    print("gloss_count=\(translations.count)/\(words.count) total_ms=\(Int(Date().timeIntervalSince(started) * 1000))")
+                    print("gloss_results=\(translations.map { "\($0.source)=\($0.translation)" }.joined(separator: ";"))")
+                    guard translations.count == words.count else { throw AIClientError.invalidResponse }
+                }
+                await runtime.stop()
+                print("runtime_stopped=\(!runtime.isRunning)")
+                return
+            }
             if CommandLine.arguments.last == "--candidate-check" {
                 try await checkCandidates(client: client)
                 await runtime.stop()
@@ -101,18 +183,31 @@ struct LocalModelSmokeTest {
 
     private static func checkCandidates(client: OpenAICompatibleClient) async throws {
         let fixtures: [(String, [String])] = [
+            ("yan chi dui lie", ["延迟","延","严"]),
+            ("shu ju tuo min", ["数据","数","书"]),
+            ("xian cheng chi", ["现成吃","现成","先"]),
             ("luo bo", ["萝卜", "罗", "落"]),
             ("san wei kui", ["三位亏", "三位", "三维"]),
             ("hui xi niu", ["会犀牛", "会", "回"]),
             ("ce shi fan yi x su", ["测试翻一下叔叔", "测试", "从而使"]),
             ("ming tian qing ba wen jian fa gei tong shi", ["明天请把文件发给同事", "明天", "名"])
         ]
-        for (pinyin, locals) in fixtures {
+        let hints: [String: [String: [String]]]
+        if let path = ProcessInfo.processInfo.environment["NI_SMOKE_PHRASE_HINTS"] {
+            hints = try JSONDecoder().decode([String: [String: [String]]].self,
+                                             from: Data(contentsOf: URL(fileURLWithPath: path)))
+        } else { hints = [:] }
+        let cases: [(String, [String])]
+        if let path = ProcessInfo.processInfo.environment["NI_SMOKE_LOCAL_CANDIDATES"] {
+            let rows = try JSONDecoder().decode([String: [String]].self, from: Data(contentsOf: URL(fileURLWithPath: path)))
+            cases = rows.sorted { $0.key < $1.key }.map { ($0.key, $0.value) }
+        } else { cases = fixtures }
+        for (pinyin, locals) in cases {
             let context = AICandidateRequestContext(pinyin: pinyin, localCandidates: locals, allowsInitialAbbreviation: true)
             let timing = Timing()
             let started = Date()
             do {
-                let response = try await client.stream(messages: AICandidateGenerator.messages(context: context, suggestionCount: 1), purpose: .candidate) {
+                let response = try await client.stream(messages: AICandidateGenerator.messages(context: context, suggestionCount: 1, phraseHints: hints[pinyin] ?? [:]), purpose: .candidate) {
                     await timing.markCandidate($0)
                 }
                 print("fixture_response=\(response)")
@@ -151,11 +246,17 @@ struct LocalModelSmokeTest {
                 throw AIClientError.invalidResponse
             }
             let client = OpenAICompatibleClient(configuration: configuration, timeout: 15)
+            if model.supportsCandidates {
             let context = AICandidateRequestContext(pinyin: "ni hao", localCandidates: ["你好", "你", "尼"])
             let response = try await client.complete(messages: AICandidateGenerator.messages(context: context, suggestionCount: 1), purpose: .candidate)
             let candidates = try AICandidateGenerator.rankedSuggestions(from: response, context: context, limit: 1)
             guard candidates.first == "你好" else { throw AIClientError.emptySuggestions }
             print("local_candidate=你好")
+            } else {
+                let response = try await client.complete(messages: AIStreamingTranslationGenerator.messages(text: "明天见。"), purpose: .translation)
+                _ = try AIStreamingTranslationGenerator.translation(from: response, source: "明天见。")
+                print("translation_model_ready=true")
+            }
 
             center.setSource(.online)
             guard LocalModelConnection.shared.configuration == nil, !center.enabled,

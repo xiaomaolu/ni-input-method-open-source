@@ -1,6 +1,5 @@
 import AppKit
 import ApplicationServices
-import Carbon.HIToolbox
 import Combine
 import Foundation
 import AIIMEDiagnostics
@@ -19,6 +18,7 @@ enum DiagnosticsCheckState: Sendable {
     case checking
     case ready
     case attention
+    case unconfirmed
     case problem
 
     var title: String {
@@ -26,6 +26,7 @@ enum DiagnosticsCheckState: Sendable {
         case .checking: "检查中"
         case .ready: "正常"
         case .attention: "可选设置"
+        case .unconfirmed: "待确认"
         case .problem: "需处理"
         }
     }
@@ -35,6 +36,7 @@ enum DiagnosticsCheckState: Sendable {
         case .checking: "arrow.trianglehead.2.clockwise.rotate.90"
         case .ready: "checkmark.circle.fill"
         case .attention: "info.circle.fill"
+        case .unconfirmed: "questionmark.circle.fill"
         case .problem: "exclamationmark.triangle.fill"
         }
     }
@@ -78,10 +80,20 @@ final class DiagnosticsSettingsModel: ObservableObject {
     @Published private(set) var checks: [DiagnosticsCheck] = []
     @Published private(set) var isChecking = false
     @Published private(set) var isRepairing = false
+    @Published private(set) var repairSucceeded = false
     @Published private(set) var repairMessage: String?
 
     private var checkTask: Task<Void, Never>?
     private var repairTask: Task<Void, Never>?
+    private var inputSourceObservation: InputSourceHealthObservation?
+    private var previewOnly = false
+
+    static func preview(snapshot: InputSourceHealthSnapshot) -> DiagnosticsSettingsModel {
+        let model = DiagnosticsSettingsModel()
+        model.previewOnly = true
+        model.checks = [inputSourceCheck(snapshot)]
+        return model
+    }
 
     var problemCount: Int {
         checks.filter { $0.state == .problem }.count
@@ -91,9 +103,14 @@ final class DiagnosticsSettingsModel: ObservableObject {
         checks.filter { $0.state == .attention }.count
     }
 
+    var unconfirmedCount: Int {
+        checks.filter { $0.state == .unconfirmed }.count
+    }
+
     var summaryTitle: String {
         if isChecking { return "正在检查 Ni输入法…" }
         if problemCount > 0 { return "发现 \(problemCount) 项需要处理" }
+        if unconfirmedCount > 0 { return "还有 \(unconfirmedCount) 项状态待确认" }
         return "基础检查完成，实际输入待验证"
     }
 
@@ -102,19 +119,22 @@ final class DiagnosticsSettingsModel: ObservableObject {
         if problemCount > 0 {
             return "可先使用下方的“一键刷新输入法”，再重新检查。"
         }
+        if unconfirmedCount > 0 { return "部分系统记录无法确认；可重新检查，并在系统输入菜单中验证 Ni。" }
         return "注册记录不等于菜单可用；请从菜单切换到 Ni，并在常用应用中输入验证。"
     }
 
     var canRepair: Bool {
-        !isChecking && !isRepairing && Self.canonicalInstallationIsValid
+        !previewOnly && !isChecking && !isRepairing && Self.canonicalInstallationIsValid
     }
 
     func runChecks(clearRepairMessage: Bool = true) {
+        guard !previewOnly else { return }
         checkTask?.cancel()
         if clearRepairMessage {
             repairMessage = nil
         }
         isChecking = true
+        inputSourceObservation = nil
         checks = DiagnosticsCheckKind.allCases.map(Self.checkingPlaceholder)
 
         let executableURL = Bundle.main.executableURL
@@ -141,7 +161,14 @@ final class DiagnosticsSettingsModel: ObservableObject {
             let updateResult = await Self.inspectUpdateFeed(at: feedURL)
             guard !Task.isCancelled else { return }
 
+            let observation: InputSourceHealthObservation
+            do { observation = try await InputSourceHealthProbe.observe() }
+            catch { return }
+            guard !Task.isCancelled else { return }
+            inputSourceObservation = observation
+
             var resolved = localChecks
+            resolved.append(Self.inputSourceCheck(observation.latest))
             resolved.append(Self.rimeCheck(from: rimeResult))
             resolved.append(Self.updateCheck(from: updateResult))
             resolved.sort {
@@ -153,6 +180,7 @@ final class DiagnosticsSettingsModel: ObservableObject {
     }
 
     func refreshInputMethod() {
+        repairSucceeded = false
         guard canRepair else {
             repairMessage = "未找到有效的系统安装版，请先通过 DMG 安装 Ni输入法。"
             return
@@ -160,7 +188,7 @@ final class DiagnosticsSettingsModel: ObservableObject {
 
         repairTask?.cancel()
         isRepairing = true
-        repairMessage = "正在重新注册并提交启用请求…"
+        repairMessage = "正在刷新 Ni 输入菜单…"
         let applicationURL = Self.canonicalApplicationURL
 
         repairTask = Task { [weak self] in
@@ -169,7 +197,13 @@ final class DiagnosticsSettingsModel: ObservableObject {
             }.value
             guard let self, !Task.isCancelled else { return }
             isRepairing = false
+            repairSucceeded = result.succeeded
             repairMessage = result.message
+            // API readback does not establish native-menu visibility. Keep
+            // Keyboard settings available for confirmation and manual recovery.
+            if result.succeeded {
+                SettingsPlatformActions.openInputSourceSettings()
+            }
             runChecks(clearRepairMessage: false)
         }
     }
@@ -189,7 +223,7 @@ final class DiagnosticsSettingsModel: ObservableObject {
             "macOS \(ProcessInfo.processInfo.operatingSystemVersionString)",
             "当前程序：\(Bundle.main.bundleURL.path)",
             "用户数据：\(AIIMEPreferences.userDataURL.path)",
-        ] + lines).joined(separator: "\n")
+        ] + lines + (inputSourceObservation?.reportLines ?? [])).joined(separator: "\n")
         SettingsPlatformActions.copyDiagnostics(report)
     }
 
@@ -217,7 +251,6 @@ final class DiagnosticsSettingsModel: ObservableObject {
     private static func localChecks() -> [DiagnosticsCheck] {
         [
             installationCheck(),
-            inputSourceCheck(),
             userDataCheck(),
             aiCheck(),
             accessibilityCheck(),
@@ -261,36 +294,17 @@ final class DiagnosticsSettingsModel: ObservableObject {
         return true
     }
 
-    private static func inputSourceCheck() -> DiagnosticsCheck {
-        let sources = TISCreateInputSourceList(nil, true).takeRetainedValue()
-            as NSArray
-        var matching: [TISInputSource] = []
-        for case let source as TISInputSource in sources {
-            if stringProperty(source, kTISPropertyInputSourceID)
-                == primaryInputModeIdentifier
-            {
-                matching.append(source)
-            }
+    private static func inputSourceCheck(_ snapshot: InputSourceHealthSnapshot) -> DiagnosticsCheck {
+        let state: DiagnosticsCheckState = switch snapshot.status {
+        case .recordsAgree: .ready
+        case .unknown: .unconfirmed
+        case .missingRegistration, .notSelectable, .notEnabled, .inconsistent: .problem
         }
-        guard let source = matching.first else {
-            return DiagnosticsCheck(
-                kind: .inputSource,
-                title: title(for: .inputSource),
-                detail: "macOS 尚未发现 Ni输入法的拼音输入源",
-                state: .problem
-            )
-        }
-        let enabled = boolProperty(
-            source,
-            kTISPropertyInputSourceIsEnabled
-        ) ?? false
         return DiagnosticsCheck(
             kind: .inputSource,
             title: title(for: .inputSource),
-            detail: enabled
-                ? "注册记录标记为已启用；菜单切换与实际输入仍需验证"
-                : "已注册，但尚未在键盘输入源中启用",
-            state: enabled ? .ready : .problem
+            detail: snapshot.detail,
+            state: state
         )
     }
 
@@ -461,29 +475,16 @@ final class DiagnosticsSettingsModel: ObservableObject {
     ) -> RepairResult {
         let executableURL = applicationURL
             .appendingPathComponent("Contents/MacOS/AIIME")
-        let launchServicesURL = URL(
-            fileURLWithPath:
-                "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
-        )
-        let registration = runCommand(
-            launchServicesURL,
-            arguments: ["-f", applicationURL.path]
-        )
-        guard registration.succeeded else {
-            return RepairResult(
-                succeeded: false,
-                message: "无法刷新 LaunchServices：\(compactOutput(registration.output))"
-            )
-        }
-
+        // One serialized CLI transaction owns bundle registration and Ni-only
+        // disable/enable readback. Restore selection only if Ni was selected.
         let inputSource = runCommand(
             executableURL,
-            arguments: ["--install-input-source"]
+            arguments: ["--refresh-input-source"]
         )
         guard inputSource.succeeded else {
             return RepairResult(
                 succeeded: false,
-                message: "输入源重新注册失败：\(compactOutput(inputSource.output))"
+                message: "输入菜单刷新尚未确认：\(compactOutput(inputSource.output))"
             )
         }
 
@@ -492,12 +493,18 @@ final class DiagnosticsSettingsModel: ObservableObject {
             arguments: ["-g", applicationURL.path]
         )
         guard launch.succeeded else {
-            return RepairResult(succeeded: false,
-                message: "已提交注册和启用请求，但启动失败：\(compactOutput(launch.output))")
+            return RepairResult(
+                succeeded: false,
+                message: "已刷新 Ni 的输入源记录，但启动失败：\(compactOutput(launch.output))。"
+                    + "请从系统输入菜单重新选择 Ni。"
+            )
         }
+
         return RepairResult(
             succeeded: true,
-            message: "已提交注册、启用和启动请求。请从菜单切换到 Ni，并输入 nihao 验证；这不代表实际输入已通过。"
+            message: "已刷新 Ni 的输入源记录，正在打开「键盘」设置。"
+                + "请先检查系统输入菜单能否找到 Ni，并实际输入确认；"
+                + "若仍找不到，可在键盘设置中重新添加 Ni。"
         )
     }
 
@@ -507,31 +514,6 @@ final class DiagnosticsSettingsModel: ObservableObject {
     ) -> DiagnosticsCommandResult {
         let result = DiagnosticCommandRunner.run(executableURL, arguments: arguments)
         return DiagnosticsCommandResult(status: result.status, output: result.output)
-    }
-
-    private static func stringProperty(
-        _ source: TISInputSource,
-        _ key: CFString
-    ) -> String? {
-        guard let pointer = TISGetInputSourceProperty(source, key) else {
-            return nil
-        }
-        return Unmanaged<CFString>
-            .fromOpaque(pointer)
-            .takeUnretainedValue() as String
-    }
-
-    private static func boolProperty(
-        _ source: TISInputSource,
-        _ key: CFString
-    ) -> Bool? {
-        guard let pointer = TISGetInputSourceProperty(source, key) else {
-            return nil
-        }
-        let value = Unmanaged<CFBoolean>
-            .fromOpaque(pointer)
-            .takeUnretainedValue()
-        return CFBooleanGetValue(value)
     }
 
     nonisolated private static func compactOutput(_ value: String) -> String {

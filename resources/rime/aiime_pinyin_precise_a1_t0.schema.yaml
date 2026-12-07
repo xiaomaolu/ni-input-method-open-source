@@ -1,0 +1,16 @@
+# Independent pinyin options. Shared engine and dictionary use the precise schema.
+__include: aiime_pinyin_precise.schema:/
+schema:
+  schema_id: aiime_pinyin_precise_a1_t0
+  name: Ni输入法
+  version: "1.0"
+__patch:
+  "speller/algebra/+":
+    - abbrev/^([a-z]).+$/$1/
+    - abbrev/^([zcs]h).+$/$1/
+translator:
+  prism: aiime_pinyin_precise_a1_t0
+
+# Read-only sentence alternatives use the same keyboard layout.
+unlearned:
+  prism: aiime_pinyin_precise_a1_t0

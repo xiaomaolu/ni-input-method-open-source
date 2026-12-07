@@ -28,13 +28,33 @@ final class EnglishWordRecognizer {
         rawInput: String?,
         hasLocalCandidates: Bool,
         dictionary: LocalTranslationDictionary,
-        forceEnglishIntent: Bool = false
+        forceEnglishIntent: Bool = false,
+        usesDoublePinyin: Bool = false
     ) -> EnglishWordMatch? {
+        if forceEnglishIntent, let rawInput, PersonalCompletionToken.isEmailDraft(rawInput) {
+            return EnglishWordMatch(strength: .strong, suggestions: [
+                .init(word: rawInput, comment: "邮箱", isCorrection: false)
+            ])
+        }
         guard let token = EnglishInputPolicy.token(
             rawInput: rawInput,
             rimePreedit: preedit,
             allowsPartial: forceEnglishIntent
         ) else {
+            if forceEnglishIntent, let rawInput, !rawInput.isEmpty {
+                return EnglishWordMatch(strength: .strong, suggestions: [
+                    .init(word: rawInput, comment: "原样输入", isCorrection: false)
+                ])
+            }
+            return nil
+        }
+
+        // Encoded syllables can form English words (e.g. "date"). Keep the
+        // Chinese composition in control until English is explicitly requested.
+        let hasEnglishMarker = token.displayText.contains {
+            $0.isUppercase || $0.isNumber || $0 == "-"
+        }
+        if usesDoublePinyin, !forceEnglishIntent, !hasEnglishMarker {
             return nil
         }
 
@@ -58,49 +78,47 @@ final class EnglishWordRecognizer {
             || isKnownLocalWord
             || (shouldConsultSpellChecker
                 && isSpelledEnglishWord(token.lookupText))
-        let correction = shouldConsultSpellChecker && !isSpelledCorrectly
-            ? correctionSuggestion(
-                for: token,
-                dictionary: dictionary
-            )
-            : nil
-        guard
-            forceEnglishIntent
-                || !localMeanings.isEmpty
-                || isSpelledCorrectly
-                || correction != nil
-                || token.hasExplicitEnglishSyntax
-        else {
-            return nil
+        var correction: String?
+        if shouldConsultSpellChecker && !isSpelledCorrectly {
+            correction = correctionSuggestion(for: token, dictionary: dictionary)
         }
+        let hasCorrection = correction != nil
+        let hasLocalMeaning = !localMeanings.isEmpty
+        let shouldShowEnglish = forceEnglishIntent || hasLocalMeaning
+            || isSpelledCorrectly || hasCorrection || token.hasExplicitEnglishSyntax
+        guard shouldShowEnglish else { return nil }
 
         let strength = EnglishInputPolicy.intentStrength(
             for: token,
             hasLocalCandidates: hasLocalCandidates,
-            hasLocalMeaning: !localMeanings.isEmpty,
+            hasLocalMeaning: hasLocalMeaning,
             isSpelledEnglishWord: isSpelledCorrectly,
-            hasCorrection: correction != nil,
+            hasCorrection: hasCorrection,
             forceEnglishIntent: forceEnglishIntent
         )
         guard strength != .none else { return nil }
 
+        let primaryComment: String
+        if hasLocalMeaning {
+            primaryComment = localMeanings.joined(separator: "；")
+        } else {
+            primaryComment = isSpelledCorrectly ? "英文直输" : "按原样输入"
+        }
         var suggestions = [EnglishWordMatch.Suggestion(
             word: token.displayText,
-            comment: localMeanings.isEmpty
-                ? (isSpelledCorrectly ? "英文直输" : "按原样输入")
-                : localMeanings.joined(separator: "；"),
+            comment: primaryComment,
             isCorrection: false
         )]
-        if let correction,
-            correction.localizedCaseInsensitiveCompare(token.displayText)
+        if let proposedCorrection = correction,
+            proposedCorrection.localizedCaseInsensitiveCompare(token.displayText)
                 != .orderedSame
         {
             let correctionMeanings = meanings(
-                for: correction,
+                for: proposedCorrection,
                 dictionary: dictionary
             )
             suggestions.append(EnglishWordMatch.Suggestion(
-                word: correction,
+                word: proposedCorrection,
                 comment: correctionMeanings.first ?? "拼写建议",
                 isCorrection: true
             ))
@@ -119,7 +137,21 @@ final class EnglishWordRecognizer {
     }
 
     static var diagnosticsPass: Bool {
-        normalizedWord(from: "ni'ce") == "nice"
+        guard let dictionary = try? LocalTranslationDictionary(data: Data(
+            #"[{"source":"日期","targets":["date"]}]"#.utf8
+        )) else { return false }
+        let recognizer = EnglishWordRecognizer()
+        guard recognizer.match(
+            preedit: "da te", rawInput: "date", hasLocalCandidates: true,
+            dictionary: dictionary, usesDoublePinyin: true
+        ) == nil, recognizer.match(
+            preedit: "da te", rawInput: "da'te", hasLocalCandidates: true,
+            dictionary: dictionary, usesDoublePinyin: true
+        ) == nil, recognizer.match(
+            preedit: "DATE", rawInput: "DATE", hasLocalCandidates: true,
+            dictionary: dictionary, usesDoublePinyin: true
+        ) != nil else { return false }
+        return normalizedWord(from: "ni'ce") == "nice"
             && normalizedWord(from: "ni ce") == "nice"
             && normalizedWord(from: "nice2") == nil
             && normalizedWord(from: "ni") == nil

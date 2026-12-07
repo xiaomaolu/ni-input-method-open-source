@@ -132,12 +132,7 @@ struct SmartFeaturesSettingsView: View {
                 }
 
                 Section("候选顺序") {
-                    LabeledContent("第 1 位", value: "本地算法与个人词库")
-                    LabeledContent("第 2 位", value: "AI 候选（启用且有结果时）")
-                    LabeledContent("第 3 位", value: "智能识别动作")
-                    SettingsHelp("排序说明") {
-                        Text("AI 无有效结果时，第 2 位保留普通候选；候选不足 3 个时，智能动作自然前移。")
-                    }
+                    Text("AI 候选的位置可在「AI → 智能候选」中设置。智能动作通常显示在第 3 位，与 AI 位置冲突时顺延。")
                 }
             }
             .formStyle(.grouped)

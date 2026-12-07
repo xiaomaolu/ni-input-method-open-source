@@ -15,7 +15,7 @@ if rg -q 'kickstart|"-j"|waitUntilExit|readDataToEndOfFile|Ni输入法运行正�
     echo "FAIL: Settings repair must not restart/hide the IME or overstate readiness" >&2
     exit 1
 fi
-grep -Fq 'arguments: ["--install-input-source"]' "$SETTINGS_REPAIR"
+grep -Fq 'arguments: ["--refresh-input-source"]' "$SETTINGS_REPAIR"
 grep -Fq 'guard launch.succeeded else' "$SETTINGS_REPAIR"
 grep -Fq 'DiagnosticCommandRunner.run' "$SETTINGS_REPAIR"
 if rg -q 'keyCode=|rimeKey=' "$PROJECT_ROOT/Sources/AIIME/InputController.swift"; then
@@ -39,17 +39,20 @@ if rg -q '/usr/bin/open.*(-j|--hide)' <<< "$active_script"; then
     echo "FAIL: installer must not hide the input method" >&2
     exit 1
 fi
-if rg -q 'kickstart|bootstrap|pkill|--register-input-source-bundle|--ensure-input-source-registration|--enable-input-source' <<< "$active_script"; then
+if rg -q 'kickstart|pkill|--register-input-source-bundle|--ensure-input-source-registration|--enable-input-source|--reconcile-installed-input-source' <<< "$active_script"; then
     echo "FAIL: postinstall must not force background registration or restarts" >&2
     exit 1
 fi
-[[ "$(grep -c -- '--reconcile-installed-input-source' <<< "$active_script")" == 1 ]]
-grep -Fq 'activation_status=needs_attention' <<< "$active_script"
-grep -Fq 'The login helper only attempts discovery' <<< "$active_script"
-if grep -Fq 'enablement is deferred to the Aqua LaunchAgent' <<< "$active_script"; then
-    echo "FAIL: login discovery must not promise automatic enablement" >&2
-    exit 1
-fi
+[[ "$(grep -c '/bin/launchctl bootstrap' <<< "$active_script")" == 1 ]]
+grep -Fq '/bin/launchctl bootstrap "gui/$console_uid" "$AGENT"' <<< "$active_script"
+grep -Fq 'companion_status=needs_attention' <<< "$active_script"
+grep -Fq 'AGENT="/Library/LaunchAgents/com.bluuemp.inputmethod.aiime.registration.plist"' <<< "$active_script"
+# Settings must share the real IMK lifecycle. No early settings event loop.
+[[ "$(grep -c 'application.run()' "$MAIN")" == 1 ]]
+! rg -q 'TISSelectInputSource|TISEnableInputSource|TISRegisterInputSource' "$PROJECT_ROOT/Sources/NiMenuBar/main.swift"
+# Upgrade refresh must preserve the existing enabled source.
+refresh_command="$(sed -n '/if CommandLine.arguments.contains("--refresh-input-source") {/,/Legacy explicit registration command/p' "$MAIN")"
+! rg -q 'TISDisableInputSource' <<< "$refresh_command"
 # Preference migrations must follow, not precede, all registration-only exits.
 defaults_line="$(grep -n '^AIIMEPreferences.registerDefaults()' "$MAIN" | cut -d: -f1)"
 diagnostic_line="$(grep -n '^if CommandLine.arguments.contains("--diagnose-input-source-registration")' "$MAIN" | cut -d: -f1)"
@@ -75,7 +78,7 @@ grep -Fq 'package_install_validation=not_performed' "$BUILD_SCRIPT"
 preflight_line="$(grep -n '^    ensure_single_install_target$' "$BUILD_SCRIPT" | cut -d: -f1)"
 build_line="$(grep -n '^build_input_method$' "$BUILD_SCRIPT" | cut -d: -f1)"
 [[ "$preflight_line" -lt "$build_line" ]]
-for scope in check_scope=payload_and_tis_registration \
+for scope in check_scope=payload_and_menu_companion \
     menu_switch_validation=not_performed physical_keyboard_validation=not_performed; do
     grep -Fq "$scope" <<< "$active_script"
 done

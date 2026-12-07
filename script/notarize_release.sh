@@ -64,8 +64,10 @@ submit_and_wait() {
 }
 
 # The PKG is distributed directly by Sparkle, so it receives its own ticket.
-submit_and_wait "$UPDATE_PACKAGE" "update package"
-xcrun stapler staple "$UPDATE_PACKAGE"
+if ! xcrun stapler validate "$UPDATE_PACKAGE" >/dev/null 2>&1; then
+    submit_and_wait "$UPDATE_PACKAGE" "update package"
+    xcrun stapler staple "$UPDATE_PACKAGE"
+fi
 xcrun stapler validate -v "$UPDATE_PACKAGE"
 cp "$UPDATE_PACKAGE" "$LOCALIZED_PACKAGE"
 
@@ -77,6 +79,7 @@ cp "$PROJECT_ROOT/resources/DMG-README.txt" \
     "$DMG_SOURCE/安装说明.txt"
 # Keep the notarized image identical in layout to the clean release image.
 hdiutil create \
+    -size "$(( $(du -sm "$DMG_SOURCE" | cut -f1) + 64 ))m" -fs HFS+ \
     -volname "$DISPLAY_NAME $VERSION$ARTIFACT_SUFFIX" \
     -srcfolder "$DMG_SOURCE" \
     -format UDZO \

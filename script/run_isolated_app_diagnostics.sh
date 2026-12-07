@@ -5,7 +5,7 @@ shift
 [[ -f "$SOURCE_APP/Contents/Info.plist" && "$#" -gt 0 ]]
 for diagnostic in "$@"; do
     case "$diagnostic" in
-        --diagnose-bundle|--diagnose-engine|--diagnose-session|--diagnose-candidate-window|--diagnose-settings|--diagnose-updater) ;;
+        --diagnose-bundle|--diagnose-engine|--diagnose-session|--diagnose-candidate-window|--diagnose-settings|--diagnose-updater|--diagnose-input-source-health|--diagnose-personal-completion) ;;
         *) echo "Not an isolated component diagnostic: $diagnostic" >&2; exit 2 ;;
     esac
 done

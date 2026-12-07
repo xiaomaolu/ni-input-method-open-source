@@ -10,6 +10,8 @@ guard CommandLine.arguments.count >= 3 else {
 }
 
 var schemaIdentifier = "aiime_pinyin"
+var hints: String?
+var correction: String?
 var query: String?
 var argumentIndex = 3
 while argumentIndex < CommandLine.arguments.count {
@@ -22,6 +24,8 @@ while argumentIndex < CommandLine.arguments.count {
     switch option {
     case "--schema":
         schemaIdentifier = value
+    case "--phrase-hints": hints = value
+    case "--correction": correction = value
     case "--query":
         query = value
     default:
@@ -52,6 +56,21 @@ func candidates(for pinyin: String) -> [String] {
         ).candidates
     }
     return queryCandidates
+}
+
+if let hints {
+    let original = candidates(for: "nihao")
+    let result = session.phraseHints(for: hints)
+    guard !original.isEmpty, session.rawInput == "nihao",
+          session.selectVisibleCandidate(at: 0).commitText == original.first else { exit(1) }
+    print(String(decoding: try JSONEncoder().encode(result), as: UTF8.self))
+    exit(0)
+}
+
+if let correction {
+    let native = candidates(for: correction)
+    print("\(native.first ?? "")\t\(session.wordSuggestion)")
+    exit(0)
 }
 
 if let query {
@@ -221,6 +240,10 @@ guard !preciseAbbreviationCandidates.contains("现在") else {
     fputs("Precise pinyin unexpectedly accepted xz as 现在\n", stderr)
     exit(1)
 }
+guard !candidates(for: "zhnog").contains("中") else {
+    fputs("Precise pinyin unexpectedly accepted a transposition\n", stderr)
+    exit(1)
+}
 
 guard session.selectSchemaIdentifier("aiime_pinyin_broad") else {
     fputs("Unable to select broad fuzzy pinyin schema\n", stderr)
@@ -241,6 +264,136 @@ guard broadAbbreviationCandidates.first == "现在" else {
         stderr
     )
     exit(1)
+}
+guard candidates(for: "zhnog").first == "中" else {
+    fputs("Broad pinyin transposition diagnostic failed\n", stderr)
+    exit(1)
+}
+
+// Double-pinyin must preserve physical keys for editing and use Rime's
+// segmentation when only the first character of a phrase is selected.
+for (schema, helloKeys, haoKeys) in [
+    ("aiime_double_pinyin_flypy", "nihc", "hc"),
+    ("aiime_double_pinyin_ziranma", "nihk", "hk"),
+    ("aiime_double_pinyin_flypy_mixed", "nihc", "hc"),
+    ("aiime_double_pinyin_ziranma_mixed", "nihk", "hk"),
+] {
+    guard session.selectSchemaIdentifier(schema) else {
+        fputs("Unable to select \(schema)\n", stderr)
+        exit(1)
+    }
+    for (keys, expected, expectedPreedit) in [
+        (helloKeys, "你好", "ni hao"),
+        ("vsgo", "中国", "zhong guo"),
+        ("aa", "啊", "a"),
+        ("an", "按", "an"),
+        ("nv", "女", "nü"),
+        ("ui", "是", "shi"),
+    ] {
+        session.clear()
+        var result: AIIMERimeResult?
+        for scalar in keys.unicodeScalars {
+            result = session.processKey(Int(scalar.value), modifiers: 0)
+        }
+        guard let result, let expectedIndex = result.candidates.firstIndex(of: expected),
+              result.preedit == expectedPreedit, session.rawInput == keys else {
+            fputs("\(schema) \(keys): candidates=\(result?.candidates ?? []), preedit=\(result?.preedit ?? "nil")\n", stderr)
+            exit(1)
+        }
+        let commit = session.selectVisibleCandidate(at: expectedIndex)
+        guard commit.commitText == expected, session.rawInput.isEmpty else {
+            fputs("Double-pinyin commit failed for \(keys)\n", stderr)
+            exit(1)
+        }
+    }
+    if schema.hasSuffix("_mixed") {
+        let doubleHello = helloKeys
+        for (keys, expected, preedit) in [
+            ("nihao", "你好", "ni hao"),
+            ("shanghai", "上海", "shang hai"),
+            ("nihaovsgo", "你好中国", "ni hao zhong guo"),
+            (doubleHello + "shijie", "你好世界", "ni hao shi jie"),
+        ] {
+            session.clear()
+            var result: AIIMERimeResult?
+            for scalar in keys.unicodeScalars {
+                result = session.processKey(Int(scalar.value), modifiers: 0)
+            }
+            guard let result, let index = result.candidates.firstIndex(of: expected),
+                  result.preedit == preedit, session.rawInput == keys,
+                  session.selectVisibleCandidate(at: index).commitText == expected else {
+                fputs("Mixed pinyin failed \(schema) \(keys): \(result?.candidates ?? []) preedit=\(result?.preedit ?? "nil")\n", stderr)
+                exit(1)
+            }
+        }
+        let expectedFullRemainder = candidates(for: "hao")
+        let fullPhrase = candidates(for: "nihao")
+        guard let firstCharacter = fullPhrase.firstIndex(of: "你"),
+              session.selectVisibleCandidate(at: firstCharacter).candidates == expectedFullRemainder,
+              session.selectVisibleCandidate(at: 0).commitText == "你好" else {
+            fputs("Mixed pinyin full-spelling partial selection failed for \(schema)\n", stderr)
+            exit(1)
+        }
+    }
+    _ = candidates(for: helloKeys)
+    let backspace = session.processKey(0xff08, modifiers: 0)
+    guard session.rawInput == "nih", backspace.candidates.contains("你好") else {
+        fputs("Double-pinyin backspace / incomplete syllable failed\n", stderr)
+        exit(1)
+    }
+    let restored = session.processKey(Int(haoKeys.unicodeScalars.last!.value), modifiers: 0)
+    guard restored.candidates.first == "你好", session.rawInput == helloKeys else {
+        fputs("Double-pinyin retyping failed\n", stderr)
+        exit(1)
+    }
+    let expectedRemainder = candidates(for: haoKeys)
+    let wholePhrase = candidates(for: helloKeys)
+    guard let firstCharacter = wholePhrase.firstIndex(of: "你") else {
+        fputs("Double-pinyin first-character candidate unavailable\n", stderr)
+        exit(1)
+    }
+    let remainder = session.selectVisibleCandidate(at: firstCharacter)
+    guard remainder.commitText?.isEmpty != false,
+          remainder.candidates == expectedRemainder,
+          session.selectVisibleCandidate(at: 0).commitText == "你好" else {
+        fputs("Double-pinyin partial selection failed for \(schema)\n", stderr)
+        exit(1)
+    }
+}
+print("Double-pinyin: both layouts, preedit, commit, backspace and partial selection passed")
+
+for fuzzy in ["precise", "balanced", "broad"] {
+    for abbreviation in [false, true] {
+        for typo in [false, true] {
+            let legacy = abbreviation == (fuzzy != "precise") && typo == (fuzzy != "precise")
+            let schema = legacy
+                ? (fuzzy == "balanced" ? "aiime_pinyin" : "aiime_pinyin_\(fuzzy)")
+                : "aiime_pinyin_\(fuzzy)_a\(abbreviation ? 1 : 0)_t\(typo ? 1 : 0)"
+            guard session.selectSchemaIdentifier(schema), candidates(for: "nihao").contains("你好"),
+                  candidates(for: "nh").contains("你好") == abbreviation,
+                  candidates(for: "zongguo").contains("中国") == (fuzzy != "precise"),
+                  candidates(for: "zhnog").contains("中") == typo,
+                  (candidates(for: "cuebiezi").first == "错别字") == typo else {
+                fputs("Independent pinyin controls failed for \(schema)\n", stderr)
+                exit(1)
+            }
+        }
+    }
+}
+print("Full pinyin: all 12 fuzzy/abbreviation/typo combinations passed")
+
+for schema in ["aiime_pinyin", "aiime_pinyin_precise_a0_t1", "aiime_pinyin_balanced_a1_t0", "aiime_double_pinyin_flypy"] {
+    guard session.selectSchemaIdentifier(schema) else { exit(1) }
+    let enabled = schema == "aiime_pinyin" || schema.hasSuffix("_t1")
+    for (raw, word) in [("tushugun", "图书馆"), ("zixxingche", "自行车"), ("jisusnji", "计算机"),
+                        ("tushuguan", ""), ("zixingche", ""), ("jisuanji", ""), ("gongyuan", "")] {
+        let native = candidates(for: raw)
+        let result = session.wordSuggestion
+        guard result == (enabled ? word : ""), session.rawInput == raw else {
+            fputs("Word correction failed for \(schema) / \(raw): \(result), native \(native)\n", stderr)
+            exit(1)
+        }
+    }
 }
 
 guard session.selectSchemaIdentifier("aiime_pinyin") else {

@@ -345,10 +345,12 @@ public final class TranslationCacheStore: @unchecked Sendable {
         // Legacy records may contain clipped UI summaries. Retain them on
         // disk, but never return them as complete, insertable translations.
         var contentVersion: Int?
+        var scope: String?
     }
 
     private let fileURL: URL
     private let maximumRecordCount: Int
+    private let persistenceLock = NSLock()
     private let lock = NSLock()
     private var records: [Record]
 
@@ -365,21 +367,21 @@ public final class TranslationCacheStore: @unchecked Sendable {
         }
     }
 
-    public func suggestions(for text: String, limit: Int = 2) -> [String] {
+    public func suggestions(for text: String, limit: Int = 2, scope: String? = nil) -> [String] {
         let key = TranslationTextNormalizer.key(text)
         let maximum = max(limit, 0)
         guard !key.isEmpty, maximum > 0 else { return [] }
 
         lock.lock()
         let matches = records
-            .filter { $0.source == key && $0.contentVersion == 2 }
+            .filter { $0.source == key && $0.contentVersion == 2 && $0.scope == scope }
             .sorted { $0.updatedAt > $1.updatedAt }
             .map(\.target)
         lock.unlock()
         return Array(matches.prefix(maximum))
     }
 
-    public func store(source: String, translation: String) {
+    public func store(source: String, translation: String, scope: String? = nil) {
         let sourceText = source.trimmingCharacters(
             in: .whitespacesAndNewlines
         )
@@ -394,9 +396,13 @@ public final class TranslationCacheStore: @unchecked Sendable {
             return
         }
 
+        persistenceLock.lock()
+        defer { persistenceLock.unlock() }
         lock.lock()
-        update(source: sourceKey, target: targetText)
-        update(source: targetKey, target: sourceText)
+        update(source: sourceKey, target: targetText, scope: scope)
+        // A generated translation is directional. Preserve reverse lookup only
+        // for older callers that explicitly use the unscoped dictionary cache.
+        if scope == nil { update(source: targetKey, target: sourceText, scope: nil) }
         if records.count > maximumRecordCount {
             records = Array(
                 records.sorted { $0.updatedAt > $1.updatedAt }
@@ -409,15 +415,17 @@ public final class TranslationCacheStore: @unchecked Sendable {
     }
 
     public func removeAll() {
+        persistenceLock.lock()
+        defer { persistenceLock.unlock() }
         lock.lock()
         records = []
         lock.unlock()
         try? FileManager.default.removeItem(at: fileURL)
     }
 
-    private func update(source: String, target: String) {
+    private func update(source: String, target: String, scope: String?) {
         if let index = records.firstIndex(where: {
-            $0.source == source && $0.target == target
+            $0.source == source && $0.target == target && $0.scope == scope
         }) {
             records[index].updatedAt = Date()
             records[index].contentVersion = 2
@@ -426,7 +434,8 @@ public final class TranslationCacheStore: @unchecked Sendable {
                 source: source,
                 target: target,
                 updatedAt: Date(),
-                contentVersion: 2
+                contentVersion: 2,
+                scope: scope
             ))
         }
     }
@@ -453,8 +462,29 @@ public final class TranslationFailureCache: @unchecked Sendable {
     private let lock = NSLock()
     private var failures: [String: Date] = [:]
 
-    public init(timeToLive: TimeInterval = 8 * 60) {
+    public init(timeToLive: TimeInterval = 3) {
         self.timeToLive = max(timeToLive, 1)
+    }
+
+    /// At most one unattended retry per composition. Wait for all failed words
+    /// to leave cooldown so a partial response can be recovered in one request.
+    public func automaticRetryDelay(
+        for texts: [String], attempt: Int, now: Date = Date()
+    ) -> TimeInterval? {
+        guard attempt == 0 else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
+        let delays = texts.compactMap { text -> TimeInterval? in
+            guard let failedAt = failures[TranslationTextNormalizer.key(text)] else { return nil }
+            return max(0.1, timeToLive - now.timeIntervalSince(failedAt))
+        }
+        return delays.max()
+    }
+
+    public func reset() {
+        lock.lock()
+        failures.removeAll()
+        lock.unlock()
     }
 
     public func shouldRetry(_ text: String, now: Date = Date()) -> Bool {

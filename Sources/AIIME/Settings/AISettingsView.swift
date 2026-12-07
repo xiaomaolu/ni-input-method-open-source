@@ -7,6 +7,8 @@ struct AISettingsView: View {
     @ObservedObject private var localModels = LocalModelCenter.shared
     @StateObject private var profiles = AIServiceProfilesStore()
     @AppStorage(AIIMEPreferences.Key.aiAllowed) private var aiAllowed = false
+    @AppStorage(AIIMEPreferences.Key.aiCandidateModelSource) private var candidateSourceRaw = ""
+    @AppStorage(AIIMEPreferences.Key.aiTranslationModelSource) private var translationSourceRaw = ""
     @AppStorage(AIIMEPreferences.Key.aiCandidateReferenceEnabled) private var candidateReferenceEnabled = true
     @AppStorage(AIIMEPreferences.Key.aiTranslationEnabled) private var translationEnabled = true
     @AppStorage(AIIMEPreferences.Key.aiSystemTranslationEnabled) private var systemTranslationEnabled = true
@@ -14,9 +16,20 @@ struct AISettingsView: View {
     @AppStorage(AIIMEPreferences.Key.aiContextScope) private var contextScope = AIContextScope.composition.rawValue
     @AppStorage(AIIMEPreferences.Key.aiConfirmBeforeSending) private var confirmBeforeSending = true
     @AppStorage(AIIMEPreferences.Key.inlineTranslationShortcut) private var inlineShortcut = InlineTranslationShortcut.tripleSpace.rawValue
+    @AppStorage(AIIMEPreferences.Key.aiCandidatePosition) private var candidatePosition = 2
+    @AppStorage(AIIMEPreferences.Key.candidateCount) private var pageSize = 5
     @State private var candidateFeedbackMessage = ""
+    @State private var showModelManagement = false
+    @State private var otherSettingsExpanded = false
+    @State private var jevKeyConfigured = false
 
-    private var isLocal: Bool { localModels.source == .local }
+    private var candidateSource: AICandidateModelSource {
+        AICandidateModelSource(rawValue: candidateSourceRaw) ?? AIIMEPreferences.candidateModelSource
+    }
+    private var translationSource: AITranslationModelSource {
+        AITranslationModelSource(rawValue: translationSourceRaw) ?? AIIMEPreferences.translationModelSource
+    }
+    private var isLocal: Bool { candidateSource != .api }
     private var status: AISettingsStatus {
         if isLocal {
             return .local(enabled: localModels.enabled, supported: localModels.supported,
@@ -26,69 +39,174 @@ struct AISettingsView: View {
         }
         return .online(enabled: aiAllowed, profile: profiles.activeProfile)
     }
-    private var candidateBinding: Binding<Bool> {
-        Binding(get: { isLocal ? localModels.candidateEnhancement : candidateReferenceEnabled },
-                set: { if isLocal { localModels.setCandidateEnhancement($0) } else { candidateReferenceEnabled = $0 } })
+    private var localStatus: AISettingsStatus {
+        .local(enabled: localModels.enabled, supported: localModels.supported,
+               model: localModels.selectedModel,
+               installed: localModels.selectedID.map { localModels.transfers[$0] == .installed } ?? false,
+               state: localModels.serviceState)
+    }
+    private var candidateDetail: String {
+        if (candidateSource == .local || candidateSource == .jev),
+           localModels.selectedModel?.supportsCandidates == false {
+            return "\(localModels.selectedModel?.name ?? "当前模型")专用于翻译，当前使用基础拼音候选。启用 Ni Lite 可恢复本地 AI 补全。"
+        }
+        return switch candidateSource {
+        case .off:
+            "普通拼音候选照常使用。"
+        case .local:
+            "\(localModels.selectedModel?.name ?? "未安装本地模型") · \(localStatus.title)"
+        case .jev:
+            "\(localModels.selectedModel?.name ?? "未安装本地模型") · \(localStatus.title) · \(jevKeyConfigured ? "Jev 联网复核" : "待添加 Jev 密钥")"
+        case .api:
+            "\(profiles.activeProfile.model.isEmpty ? "待填写模型" : profiles.activeProfile.model) · \(status.title) · 可能产生费用"
+        }
+    }
+    private var translationDetail: String {
+        switch translationSource {
+        case .local:
+            return "\(localModels.selectedModel?.name ?? "未安装本地模型") · \(localStatus.title)"
+        case .api:
+            let model = profiles.activeProfile.translationModel.isEmpty
+                ? profiles.activeProfile.model : profiles.activeProfile.translationModel
+            let name = model.isEmpty ? "待填写模型" : model
+            let state = model.isEmpty ? "待配置" : (aiAllowed ? "按需连接" : "未启用")
+            return "\(name) · \(state) · 可能产生费用"
+        case .system:
+            return SystemTranslationService.isAvailable
+                ? "优先词典，使用已安装的 macOS 离线语言包"
+                : "当前系统不支持离线翻译，词典仍可用"
+        }
+    }
+    private var candidateNeedsSetup: Bool {
+        if (candidateSource == .local || candidateSource == .jev), localModels.selectedModel?.supportsCandidates == false {
+            return false
+        }
+        return candidateSource != .off
+            && (status.availability != .ready && status.availability != .configured
+                || candidateSource == .jev && !jevKeyConfigured)
+    }
+    private var translationNeedsSetup: Bool {
+        switch translationSource {
+        case .local: return localStatus.availability != .ready
+        case .api:
+            let model = profiles.activeProfile.translationModel.isEmpty
+                ? profiles.activeProfile.model : profiles.activeProfile.translationModel
+            return model.isEmpty || !aiAllowed
+        case .system: return false
+        }
     }
 
     var body: some View {
         SettingsPage(title: "AI", contentAlignment: .leading, contentPadding: 0) {
             Form {
                 currentService
-                featureSection
-                dictionarySection
-                if isLocal {
-                    LocalModelsSettingsSection()
-                } else {
-                    AIServiceSettingsSection(profileStore: profiles)
+                Section {
+                    expansionButton("其他设置", expanded: $otherSettingsExpanded)
                 }
-                advancedSection
+                if otherSettingsExpanded {
+                    featureSection
+                    dictionarySection
+                    advancedSection
+                }
             }
             .formStyle(.grouped)
             .toggleStyle(.switch)
         }
-        .task { localModels.startIfNeeded(); localModels.refreshInstalled() }
+        .sheet(isPresented: $showModelManagement) {
+            modelManagementSheet
+        }
+        .task {
+            localModels.startIfNeeded()
+            localModels.refreshInstalled()
+            refreshJevKeyState()
+        }
+        .onChange(of: candidateSourceRaw) { _, _ in refreshJevKeyState() }
+        .onChange(of: localModels.selectedID) { _, _ in updateLocalRuntime() }
+        .onChange(of: showModelManagement) { _, shown in
+            if !shown {
+                localModels.refreshInstalled()
+                refreshJevKeyState()
+            }
+        }
+    }
+
+    private func updateLocalRuntime() {
+        let needsCandidates = (candidateSource == .local || candidateSource == .jev)
+            && localModels.selectedModel?.supportsCandidates != false
+        let needsLocalModel = needsCandidates || translationSource == .local
+        if !needsLocalModel {
+            localModels.setEnabled(false)
+        } else if !localModels.enabled && !localModels.installedModels.isEmpty {
+            localModels.setEnabled(true)
+        }
     }
 
     private var currentService: some View {
-        Section("当前 AI") {
-            Picker("AI 来源", selection: Binding(
-                get: { localModels.source }, set: { localModels.setSource($0) }
-            )) {
-                Text("本地模型").tag(AIInferenceSource.local)
-                Text("接口服务").tag(AIInferenceSource.online)
-            }
-            .pickerStyle(.segmented).labelsHidden()
-            .accessibilityIdentifier("ai-source-picker")
-
-            Toggle(isOn: Binding(
-                get: { isLocal ? localModels.enabled : aiAllowed },
-                set: { if isLocal { localModels.setEnabled($0) } else { aiAllowed = $0 } }
-            )) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(status.serviceName).fontWeight(.semibold)
-                    Text(status.title).font(.caption)
-                        .foregroundStyle(status.availability == .ready ? Color.green : Color.secondary)
-                        .accessibilityIdentifier("ai-service-status")
+        Group {
+        Section("智能候选") {
+            Picker("补全方式", selection: Binding(
+                get: { candidateSource },
+                set: { source in
+                    candidateSourceRaw = source.rawValue
+                    if source == .api {
+                        candidateReferenceEnabled = true
+                        aiAllowed = true
+                    } else if source == .local || source == .jev {
+                        localModels.setCandidateEnhancement(true)
+                    }
+                    updateLocalRuntime()
                 }
+            )) {
+                Text("关闭 AI 补全").tag(AICandidateModelSource.off)
+                Text("本地").tag(AICandidateModelSource.local)
+                Text("本地 + Jev 复核").tag(AICandidateModelSource.jev)
+                Text("API · \(profiles.activeProfile.name)").tag(AICandidateModelSource.api)
             }
-            .disabled(isLocal && (!localModels.supported || (!localModels.enabled && localModels.installedModels.isEmpty)))
-            .accessibilityLabel("启用当前 AI 服务：\(status.serviceName)")
-            .accessibilityIdentifier("ai-service-toggle")
+            .accessibilityIdentifier("ai-candidate-model-picker")
+            Picker("AI 候选位置", selection: Binding(
+                get: { AICandidatePlacementPolicy.position(candidatePosition, pageSize: min(max(pageSize, 3), 9)) },
+                set: { candidatePosition = $0 }
+            )) {
+                ForEach(1...min(max(pageSize, 3), 9), id: \.self) { Text("第 \($0) 位").tag($0) }
+            }
+            .accessibilityIdentifier("ai-candidate-position")
+            Text(candidateDetail).font(.caption).foregroundStyle(.secondary)
+            if candidateNeedsSetup {
+                Button(candidateSource == .jev && !jevKeyConfigured && localStatus.availability == .ready
+                       ? "添加 Jev 密钥…" : "完成候选设置…") {
+                    showModelManagement = true
+                }
+                .accessibilityIdentifier("ai-candidate-setup")
+            }
+            if candidateSource == .jev && localModels.selectedModel?.supportsCandidates != false {
+                Text("本地模型生成新词，Jev 联网判断是否显示。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        Section("翻译") {
+            Picker("翻译模型", selection: Binding(
+                get: { translationSource },
+                set: { source in
+                    translationSourceRaw = source.rawValue
+                    if source == .api { aiAllowed = true }
+                    updateLocalRuntime()
+                }
+            )) {
+                Text("词典与系统离线").tag(AITranslationModelSource.system)
+                Text("本地模型").tag(AITranslationModelSource.local)
+                Text("API · \(profiles.activeProfile.name)").tag(AITranslationModelSource.api)
+            }
+            .accessibilityIdentifier("ai-translation-model-picker")
+            Text(translationDetail).font(.caption).foregroundStyle(.secondary)
+            if translationNeedsSetup {
+                Button("完成翻译设置…") { showModelManagement = true }
+                    .accessibilityIdentifier("ai-translation-setup")
+            }
 
-            LabeledContent("候选模型", value: status.candidateModel)
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("ai-active-candidate-model")
-            LabeledContent("翻译模型", value: status.translationModel == status.candidateModel
-                           ? "同候选模型" : status.translationModel)
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("ai-active-translation-model")
-            Text(status.location).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-
-            if isLocal && localModels.serviceState == .loading {
+            if (isLocal || translationSource == .local) && localModels.serviceState == .loading {
                 LocalModelStartupProgressView(stage: localModels.startupStage)
             }
-            if isLocal, case let .failed(message) = localModels.serviceState {
+            if (isLocal || translationSource == .local), case let .failed(message) = localModels.serviceState {
                 HStack(alignment: .top, spacing: 12) {
                     Text(message).font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -97,44 +215,42 @@ struct AISettingsView: View {
                 }
             }
         }
+        Section {
+            Button {
+                showModelManagement = true
+            } label: {
+                HStack {
+                    Text("管理模型与密钥")
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("ai-manage-models")
+        }
+        }
     }
 
     private var featureSection: some View {
-        Section("AI 用于哪些功能") {
-            Toggle(isOn: candidateBinding) {
-                featureLabel("自动 AI 候选", detail: "第 2 位 · \(status.featureStatus(enabled: candidateBinding.wrappedValue))")
-            }
-            .accessibilityIdentifier("ai-candidate-toggle")
-            .accessibilityLabel("自动 AI 候选")
-
-            if isLocal {
-                LabeledContent {
-                    Text(translationEnabled ? status.featureStatus(enabled: true) : "双语释义已隐藏")
-                        .foregroundStyle(.secondary)
-                } label: {
-                    featureLabel("候选译文补全", detail: "跟随下方双语释义开关")
-                }
-            } else {
+        Section("候选释义") {
+            if translationSource == .api {
                 Toggle(isOn: $automaticTranslationNetworkEnabled) {
-                    featureLabel("候选译文补全", detail: !translationEnabled && automaticTranslationNetworkEnabled
-                                 ? "已设置 · 双语释义已隐藏"
-                                 : status.featureStatus(enabled: automaticTranslationNetworkEnabled))
+                    featureLabel("联网补全缺失释义", detail: "词典与缓存没有释义时才请求当前翻译 API")
                 }
                 .accessibilityIdentifier("ai-translation-enrichment-toggle")
-                .accessibilityLabel("候选译文补全")
-            }
-
-            LabeledContent {
-                Text(status.canRequest ? "AI 可参与补全" : "AI 暂不参与").foregroundStyle(.secondary)
-            } label: {
-                featureLabel("主动翻译", detail: "\(shortcutTitle) / ⇧ Tab · 词典、离线优先")
+            } else if translationSource == .local {
+                Text("词典与缓存没有释义时，可由本地模型补全。")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                Text("优先使用词典、缓存和已安装的离线语言包。")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             SettingsHelp("功能说明") {
-                Text("普通拼音候选由本地输入算法提供，不受 AI 总开关影响。AI 结果复核后显示在第 2 位；没有合适结果或明确输入英文时保留普通候选。")
-                Text("候选译文优先使用词典、记忆与缓存，AI 只补全缺失释义。本地模型的补全跟随双语释义开关；接口服务需要单独授权。")
-                Text("隐藏双语释义或关闭自动候选，不会关闭主动翻译。当前 AI 关闭时，仍可使用词典及可用的 macOS 离线翻译。触发方式在‘快捷键’页面设置，持续翻译模式从输入法菜单切换。")
-                Text("‘已设置’表示保留了功能开关，但当前 AI 尚不可用。接口服务‘已启用’只表示允许请求，不代表连接已测试成功。")
-                Text("本地与接口服务各自保留自动候选开关；切换来源不会自动授予联网权限。")
+                Text("AI 有结果时显示在选定位置，无结果时仍可按数字选择普通候选。")
+                Text("候选释义优先使用词典、记忆与缓存；只对缺失的释义尝试翻译补全。")
+                Text("隐藏双语释义不会关闭主动翻译。主动翻译可通过 \(shortcutTitle) 或 ⇧ Tab 触发。")
             }
         }
     }
@@ -146,16 +262,18 @@ struct AISettingsView: View {
             }
             .accessibilityIdentifier("ai-gloss-toggle")
             .accessibilityLabel("候选显示双语释义")
-            Toggle(isOn: $systemTranslationEnabled) {
-                featureLabel("macOS 离线翻译", detail: SystemTranslationService.isAvailable
-                             ? "独立于上方 AI 服务 · 需要已安装的语言包" : "需要 macOS 26 或更新版本")
+            if translationSource != .system {
+                Toggle(isOn: $systemTranslationEnabled) {
+                    featureLabel("额外尝试 macOS 离线翻译", detail: SystemTranslationService.isAvailable
+                                 ? "需要已安装的语言包" : "需要 macOS 26 或更新版本")
+                }
+                .accessibilityIdentifier("ai-system-translation-toggle")
+                .disabled(!SystemTranslationService.isAvailable)
             }
-            .accessibilityIdentifier("ai-system-translation-toggle")
-            .accessibilityLabel("macOS 离线翻译")
-            .disabled(!SystemTranslationService.isAvailable)
             if #available(macOS 26.0, *) {
                 DisclosureGroup("管理离线语言包") {
-                    OfflineTranslationLanguagePackView().disabled(!systemTranslationEnabled)
+                    OfflineTranslationLanguagePackView()
+                        .disabled(!systemTranslationEnabled && translationSource != .system)
                 }
             }
         }
@@ -164,7 +282,7 @@ struct AISettingsView: View {
     private var advancedSection: some View {
         Section {
             DisclosureGroup("更多选项") {
-                if !isLocal {
+                if candidateSource == .api || translationSource == .api {
                     Toggle("手动 AI 请求前确认", isOn: $confirmBeforeSending).disabled(!aiAllowed)
                 }
                 Picker("AI 可用上下文", selection: $contextScope) {
@@ -172,8 +290,7 @@ struct AISettingsView: View {
                 }
                 SettingsHelp("内容与学习说明") {
                     Text(contextScopeDescription)
-                    Text(isLocal ? "内容只交给本机模型；轻量模型的专名识别和复杂翻译仍需核对。"
-                                 : "内容交给当前接口。确认适用于 Tab / Shift-Tab 等手动请求；自动候选与后台翻译由各自开关授权。")
+                    Text("本地模型在本机处理；Jev 审核和 API 模型会联网。手动请求确认适用于 Tab / Shift-Tab。")
                     Text("AI 候选的选中或跳过记录只存于本机，不包含文稿上下文。")
                     Button("清除 AI 候选学习与缓存") {
                         AICandidateFeedbackStorage.shared.removeAll()
@@ -186,11 +303,56 @@ struct AISettingsView: View {
         }
     }
 
+    private var modelManagementSheet: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("模型与密钥").font(.title2).fontWeight(.semibold)
+                Spacer()
+                Button("完成") { showModelManagement = false }
+                    .keyboardShortcut(.defaultAction)
+            }
+            .padding(20)
+            Divider()
+            Form {
+                LocalModelsSettingsSection()
+                AIServiceSettingsSection(profileStore: profiles)
+                JevCandidateReviewSettingsSection()
+            }
+            .formStyle(.grouped)
+        }
+        .frame(width: 760, height: 640)
+        .accessibilityIdentifier("ai-model-management-sheet")
+    }
+
+    private func refreshJevKeyState() {
+        guard candidateSource == .jev, localModels.selectedModel?.supportsCandidates != false else { return }
+        Task {
+            let key = try? await AIIMEKeychain.inputJevAPIKeyWhenReady()
+            guard !Task.isCancelled, candidateSource == .jev else { return }
+            jevKeyConfigured = !(key ?? "").isEmpty
+        }
+    }
+
     private func featureLabel(_ title: String, detail: String) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(title)
             Text(detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
+    }
+    private func expansionButton(_ title: String, expanded: Binding<Bool>) -> some View {
+        Button {
+            expanded.wrappedValue.toggle()
+        } label: {
+            HStack {
+                Text(title)
+                Spacer()
+                Image(systemName: expanded.wrappedValue ? "chevron.up" : "chevron.down")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(title == "其他设置" ? "ai-other-settings" : "ai-add-model")
     }
     private var shortcutTitle: String {
         (InlineTranslationShortcut(rawValue: inlineShortcut) ?? .tripleSpace).title

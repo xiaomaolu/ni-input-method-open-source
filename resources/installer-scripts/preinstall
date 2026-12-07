@@ -7,9 +7,67 @@ LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchS
 console_user=$(/usr/bin/stat -f '%Su' /dev/console 2>/dev/null || true)
 console_uid=$(/usr/bin/id -u "$console_user" 2>/dev/null || true)
 
+# Capture the user's existing choice before replacing the application. The
+# companion consumes this request only after the new package receipt commits.
+STATE_FILE="/Library/Logs/NiInputMethodUpgrade.plist"
+case "$console_uid" in
+    ''|*[!0-9]*) ;;
+    *)
+        if [ "$console_uid" -ge 501 ]; then
+            [ ! -L "$STATE_FILE" ] || exit 1
+            previous_receipt=$(/usr/sbin/pkgutil --pkg-info-plist com.bluuemp.inputmethod.aiime.pkg 2>/dev/null \
+                | /usr/bin/plutil -extract install-time raw -o - - 2>/dev/null || true)
+            case "$previous_receipt" in ''|*[!0-9]*) previous_receipt=0 ;; esac
+            restore_enabled=false
+            restore_selected=false
+            # The package carries a read-only snapshot tool so upgrades from
+            # versions without the menu companion can capture the old choice.
+            snapshot_tool="$(dirname "$0")/NiInputSourceSnapshot"
+            if [ -x "$snapshot_tool" ]; then
+                # PackageKit's script sandbox may be unreadable by the GUI user.
+                # Publish only this signed, read-only executable in a root-owned
+                # temporary directory that the user's session can traverse.
+                snapshot_directory=$(/usr/bin/mktemp -d /private/tmp/ni-source-snapshot.XXXXXX) || exit 1
+                trap '/bin/rm -rf "$snapshot_directory"' EXIT
+                /usr/bin/install -m 755 "$snapshot_tool" "$snapshot_directory/snapshot" || exit 1
+                /bin/chmod 755 "$snapshot_directory" || exit 1
+                snapshot_tool="$snapshot_directory/snapshot"
+            else
+                snapshot_tool="/Applications/Ni输入法.app/Contents/MacOS/NiMenuBar"
+            fi
+            if [ -x "$snapshot_tool" ]; then
+                source_state=$(/bin/launchctl asuser "$console_uid" /usr/bin/sudo -H -u "$console_user" \
+                    "$snapshot_tool" --diagnose-status 2>/dev/null || true)
+                # Prefer the user's mode entry in the system preference list.
+                # Unknown/malformed lists are not consent to re-enable Ni.
+                # Older companions have no configured_enabled field.
+                case "$source_state" in
+                    *"configured_enabled=true"*) restore_enabled=true ;;
+                    *"configured_enabled=false"*|*"configured_enabled=unknown"*) ;;
+                    *) case "$source_state" in *" enabled=true "*) restore_enabled=true ;; esac ;;
+                esac
+                case "$source_state" in *" selected=true"*) restore_selected=true ;; esac
+            fi
+            /bin/cat > "$STATE_FILE" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>installationID</key><string>$(/usr/bin/uuidgen)</string>
+<key>targetBuild</key><string></string>
+<key>consoleUID</key><integer>$console_uid</integer>
+<key>previousReceiptTime</key><integer>$previous_receipt</integer>
+<key>createdAt</key><real>$(/bin/date +%s)</real>
+<key>restoreEnabled</key><$restore_enabled/>
+<key>restoreSelected</key><$restore_selected/>
+</dict></plist>
+PLIST
+            /bin/chmod 644 "$STATE_FILE"
+        fi
+        ;;
+esac
+
 # Stop a previously loaded discovery helper before replacing its executable.
-# postinstall is the sole registration owner during this installation. The
-# shipped RunAtLoad agent is left unloaded until the user's next login.
+# postinstall starts the replacement menu companion; PackageKit owns IME registration.
 case "$console_uid" in
     ''|*[!0-9]*) ;;
     *)
@@ -25,9 +83,19 @@ case "$console_uid" in
         ;;
 esac
 
+case "$console_uid" in
+    ''|*[!0-9]*) ;;
+    *) if [ "$console_uid" -ge 501 ]; then
+        /usr/bin/pkill -u "$console_uid" -x NiMenuBar >/dev/null 2>&1 || true
+       fi ;;
+esac
+companion_running() {
+    case "$console_uid" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$console_uid" -ge 501 ] && /usr/bin/pgrep -u "$console_uid" -x NiMenuBar >/dev/null 2>&1
+}
 /usr/bin/pkill -x AIIME >/dev/null 2>&1 || true
 attempt=0
-while /usr/bin/pgrep -x AIIME >/dev/null 2>&1; do
+while /usr/bin/pgrep -x AIIME >/dev/null 2>&1 || companion_running; do
     attempt=$((attempt + 1))
     if [ "$attempt" -ge 5 ]; then
         echo "Ni is still running; installation stopped before replacing its executable."

@@ -3,7 +3,11 @@
 APP="/Library/Input Methods/AIIME.app"
 AIIME_EXECUTABLE="$APP/Contents/MacOS/AIIME"
 BUNDLE_IDENTIFIER="com.bluuemp.inputmethod.aiime"
+MENU_APP="/Applications/Ni输入法.app"
+MENU_EXECUTABLE="$MENU_APP/Contents/MacOS/NiMenuBar"
+AGENT="/Library/LaunchAgents/com.bluuemp.inputmethod.aiime.registration.plist"
 LOG_FILE="/Library/Logs/NiInputMethodInstall.log"
+STATE_FILE="/Library/Logs/NiInputMethodUpgrade.plist"
 console_user=$(/usr/bin/stat -f '%Su' /dev/console 2>/dev/null || true)
 console_uid=$(/usr/bin/id -u "$console_user" 2>/dev/null || true)
 
@@ -16,7 +20,7 @@ echo "console_user=$console_user console_uid=$console_uid machine=$(/usr/bin/una
 echo "installation_policy=preserve_existing_registration"
 # This script runs before Installer's final bundle registration. TIS flags
 # cannot establish that the user's menu or a real editor is already working.
-echo "check_scope=payload_and_tis_registration"
+echo "check_scope=payload_and_menu_companion"
 echo "menu_switch_validation=not_performed"
 echo "physical_keyboard_validation=not_performed"
 
@@ -43,56 +47,43 @@ installed_identifier=$(/usr/libexec/PlistBuddy \
     exit 1
 }
 
-# PackageKit registers this bundle after postinstall returns. Do not race it
-# with forced root/per-user LS registration or launch the IME against a record
-# which Installer is about to update again.
-echo "bundle_registration_owner=packagekit"
-echo "launch_status=deferred_to_system_input_selection"
+# Verify the installed seal as well as package-time verification. An
+# unexpected unmanaged file in a sealed resource directory must not go unnoticed.
+/usr/bin/codesign --verify --deep --strict "$APP" || exit 1
 
-case "$console_uid" in
-    ''|*[!0-9]*)
-        echo "No logged-in GUI user; payload installed."
-        echo "Next login will attempt discovery only; add Ni in Keyboard settings to enable it."
-        exit 0
-        ;;
-esac
-[ "$console_uid" -ge 501 ] || {
-    echo "No regular GUI user; payload installed."
-    echo "Next login will attempt discovery only; add Ni in Keyboard settings to enable it."
-    exit 0
+# Validate both identities before starting only the separate menu companion.
+[ -x "$MENU_EXECUTABLE" ] && [ -f "$AGENT" ] || {
+    echo "Missing menu companion or login agent."
+    exit 1
 }
+menu_identifier=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$MENU_APP/Contents/Info.plist" 2>/dev/null || true)
+[ "$menu_identifier" = "com.bluuemp.ni.menubar" ] || exit 1
+/usr/bin/lipo "$MENU_EXECUTABLE" -verify_arch "$machine" || exit 1
 
-console_home=$(/usr/bin/dscl . -read "/Users/$console_user" \
-    NFSHomeDirectory 2>/dev/null | /usr/bin/awk '{ print $2; exit }')
-[ -n "$console_home" ] || console_home="/Users/$console_user"
-
-run_as_console_user() {
-    /bin/launchctl asuser "$console_uid" \
-        /usr/bin/sudo -H -u "$console_user" \
-        /usr/bin/env \
-        HOME="$console_home" \
-        USER="$console_user" \
-        LOGNAME="$console_user" \
-        "$@"
-}
-
-# Existing complete records are preserved without TIS register/enable writes.
-# Only missing/incomplete records may need bounded discovery. Explicit repair
-# is separate; an enabled flag is not evidence that the menu is already usable.
-if ! run_as_console_user "$AIIME_EXECUTABLE" --reconcile-installed-input-source; then
-    echo "activation_status=needs_attention"
-    echo "Payload installed, but input source setup did not complete."
-    echo "Enable Ni in System Settings > Keyboard > Input Sources."
-    echo "The login helper only attempts discovery; it will not enable a disabled source."
-    exit 0
+# Publish the installed build last. The GUI companion waits until pkgutil
+# reports a receipt newer than the preinstall snapshot before refreshing Ni.
+state_uid=$(/usr/bin/plutil -extract consoleUID raw "$STATE_FILE" 2>/dev/null || true)
+if [ -f "$STATE_FILE" ] && [ ! -L "$STATE_FILE" ] && [ "$state_uid" = "$console_uid" ]; then
+    build_identifier=$(/usr/libexec/PlistBuddy -c 'Print :AIIMEBuildIdentifier' "$APP/Contents/Info.plist")
+    /usr/bin/plutil -replace targetBuild -string "$build_identifier" "$STATE_FILE" || exit 1
 fi
 
-# Engine and synthetic input-session tests belong to build/package validation.
-# In particular, --diagnose-session creates AppKit panels and temporarily
-# changes standard user preferences. Never run it in the recipient's session.
-
-# Let macOS launch the IMK endpoint when the user selects Ni after installation.
-echo "Registration policy applied; system input selection will launch Ni after installation."
+# PackageKit owns the final IME registration AFTER this script returns. The
+# companion defers the one-shot upgrade refresh until the receipt commits.
+echo "bundle_registration_owner=packagekit"
+echo "launch_status=deferred_to_system_input_selection"
+case "$console_uid" in
+    ''|*[!0-9]*) echo "Menu companion will start at next GUI login."; exit 0 ;;
+esac
+[ "$console_uid" -ge 501 ] || {
+    echo "Menu companion will start at next GUI login."
+    exit 0
+}
+if /bin/launchctl bootstrap "gui/$console_uid" "$AGENT"; then
+    echo "companion_status=launch_requested"
+else
+    echo "companion_status=needs_attention"
+    echo "Open /Applications/Ni输入法.app after installation to access setup."
+fi
 echo "Menu and typing validation is still required."
-
 exit 0

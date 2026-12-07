@@ -17,6 +17,37 @@ private func temporaryFiles() throws -> LocalModelFiles {
     return LocalModelFiles(root: url)
 }
 
+private final class ConnectionObservations: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [AIServiceConfiguration?] = []
+    func append(_ value: AIServiceConfiguration?) {
+        lock.lock(); defer { lock.unlock() }; values.append(value)
+    }
+    var snapshot: [AIServiceConfiguration?] {
+        lock.lock(); defer { lock.unlock() }; return values
+    }
+}
+
+@Test func localModelReadinessNotifiesAfterPublishingAndOnlyOnChange() {
+    let connection = LocalModelConnection()
+    let observations = ConnectionObservations()
+    let observer = NotificationCenter.default.addObserver(
+        forName: LocalModelConnection.didChange, object: nil, queue: nil
+    ) { note in
+        guard let changed = note.object as? LocalModelConnection, changed === connection else { return }
+        observations.append(changed.configuration)
+    }
+    defer { NotificationCenter.default.removeObserver(observer) }
+    let configuration = AIServiceConfiguration(
+        endpoint: "http://127.0.0.1:12345/v1", model: "test-model", apiKey: "test-key"
+    )
+    connection.set(nil)
+    connection.set(configuration)
+    connection.set(configuration)
+    connection.set(nil)
+    #expect(observations.snapshot == [configuration, nil])
+}
+
 @Test func validatedInstallRejectsCorruptionAndOnlyPublishesCompleteFiles() throws {
     let files = try temporaryFiles(); defer { try? FileManager.default.removeItem(at: files.root) }
     let bytes = Data("GGUFverified model fixture".utf8)
@@ -277,8 +308,12 @@ private final class ProgressRecorder: @unchecked Sendable {
 @Test func localTranslationUsesExplicitDirectionInsteadOfConditionalPrompt() {
     for (source, target) in [("请问会议几点开始？", "只输出英文译文"), ("I'll arrive in ten minutes.", "只输出中文译文")] {
         let original = AIStreamingTranslationGenerator.messages(text: source)
-        let local = LocalModelRequestPolicy.messages(original, purpose: .translation)
-        #expect(local[0].content.contains(target))
-        #expect(local[1].content == source)
+        for model in ["qwen35-08b-q4", "qwen3-06b-q8"] {
+            let local = LocalModelRequestPolicy.messages(original, purpose: .translation, model: model)
+            let labelsSource = model == "qwen35-08b-q4" && source.hasPrefix("请问")
+            #expect(local[0].content.contains(target))
+            #expect(local[1].content == (labelsSource ? "待译文本：\n" + source : source))
+            #expect(local == LocalCandidateGlossGenerator.messages(source: source, model: model))
+        }
     }
 }

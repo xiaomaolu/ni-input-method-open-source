@@ -9,13 +9,19 @@ public enum LocalModelStartupStage: Equatable, Sendable {
 /// Reading the current route is cheap and never touches disk or starts a model.
 public final class LocalModelConnection: @unchecked Sendable {
     public static let shared = LocalModelConnection()
+    public static let didChange = Notification.Name("NiLocalModelConnectionDidChange")
     private let lock = NSLock()
     private var value: AIServiceConfiguration?
     public var configuration: AIServiceConfiguration? {
         lock.lock(); defer { lock.unlock() }; return value
     }
     public func set(_ value: AIServiceConfiguration?) {
-        lock.lock(); defer { lock.unlock() }; self.value = value
+        lock.lock()
+        let changed = self.value != value
+        self.value = value
+        lock.unlock()
+        // Observers may read configuration; never notify while holding the lock.
+        if changed { NotificationCenter.default.post(name: Self.didChange, object: self) }
     }
 }
 
@@ -67,6 +73,11 @@ public final class LocalModelRuntime {
                 model: model.id, apiKey: token, requiresAPIKey: true, provider: .niLocal)
             let process = Process()
             process.executableURL = hostURL
+            if model.isOpus {
+                let executable = runtimeDirectory.appendingPathComponent("NiOpusRuntime")
+                guard FileManager.default.isExecutableFile(atPath: executable.path) else { throw LocalModelError.missingRuntime }
+                process.arguments = [executable.path, try files.modelURL(model).path, String(port), token]
+            } else {
             process.arguments = [runtimeDirectory.appendingPathComponent("llama-server").path,
                 "--model", try files.modelURL(model).path, "--alias", model.id,
                 "--host", "127.0.0.1", "--port", String(port), "--api-key", token,
@@ -74,6 +85,7 @@ public final class LocalModelRuntime {
                 "--threads", "4", "--jinja", "--reasoning", "off",
                 "--chat-template-kwargs", "{\"enable_thinking\":false}",
                 "--offline", "--no-agent", "--no-webui", "--no-slots", "--log-disable"]
+            }
             process.environment = ProcessInfo.processInfo.environment.filter {
                 !$0.key.hasPrefix("LLAMA_") && !$0.key.hasPrefix("HF_")
             }

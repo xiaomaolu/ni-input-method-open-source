@@ -26,7 +26,7 @@ UPSTREAM_URL = (
 UPSTREAM_SHA256 = (
     "843dc975ef554d19917ec8d8b3fa4eea46d4d2536c014b97d74934fa5fd61786"
 )
-MINIMUM_WEIGHT = 1_000
+MINIMUM_WEIGHT = 100
 MINIMUM_WORD_LENGTH = 2
 MAXIMUM_WORD_LENGTH = 6
 
@@ -79,8 +79,15 @@ def read_source(source: pathlib.Path | None) -> bytes:
         return response.read()
 
 
-def collect_entries(source: bytes) -> list[tuple[str, str, int]]:
+def collect_entries(source: bytes, data_root: pathlib.Path) -> list[tuple[str, str, int]]:
     entries: dict[tuple[str, str], int] = {}
+    # Keep reviewed terms at their original weights. Match both word and reading.
+    def rows(filename):
+        for line in (data_root / filename).read_text(encoding="utf-8").splitlines():
+            if line and not line.startswith("#") and "\t" in line:
+                yield line.split("\t")
+    reviewed = {(r[0], r[1]) for r in rows("ni_supplement.dict.yaml") if len(r) == 3}
+    established = {r[0]: int(r[1]) for r in rows("essay-zh-hans.txt") if len(r) == 2 and r[1].isdigit()}
     for raw_line in source.decode("utf-8").splitlines():
         if not raw_line or raw_line.startswith("#") or "\t" not in raw_line:
             continue
@@ -102,10 +109,33 @@ def collect_entries(source: bytes) -> list[tuple[str, str, int]]:
         if not VALID_PINYIN.fullmatch(pinyin):
             continue
         key = (word, pinyin)
+        if key in reviewed:
+            continue
         entries[key] = max(weight, entries.get(key, 0))
 
+    strongest = {}
+    for (_, reading), weight in entries.items():
+        if weight >= 1000:
+            strongest[reading] = max(weight, strongest.get(reading, 0))
+
+    def ranked():
+        for (word, reading), weight in entries.items():
+            if weight < 1000:
+                syllables = reading.split()
+                # An exact phrase blocks Rime's sentence decoder. Leave everyday
+                # combinations with a highly ambiguous suffix to the model.
+                if len(word) >= 4 and len(word) == len(syllables) and word not in established:
+                    head, tail = " ".join(syllables[:2]), " ".join(syllables[2:])
+                    suffix_weight = entries.get((word[2:], tail), 0)
+                    if (entries.get((word[:2], head), 0) >= 100_000
+                            and suffix_weight >= 1000
+                            and strongest.get(tail, 0) >= 2 * suffix_weight):
+                        continue
+                weight = max(1, weight // 8, established.get(word, 0))
+            yield word, reading, weight
+
     return sorted(
-        ((word, pinyin, weight) for (word, pinyin), weight in entries.items()),
+        ranked(),
         key=lambda entry: (entry[1], -entry[2], entry[0]),
     )
 
@@ -122,7 +152,7 @@ def render(entries: list[tuple[str, str, int]]) -> str:
 
 ---
 name: ni_modern
-version: "2026.08.27"
+version: "2026.12.06"
 sort: by_weight
 ...
 
@@ -169,7 +199,7 @@ def main() -> int:
         )
         return 1
 
-    entries = collect_entries(source)
+    entries = collect_entries(source, pathlib.Path(__file__).resolve().parent.parent / "resources/rime")
     if len(entries) < 80_000:
         print(
             f"modern dictionary unexpectedly small: {len(entries)} entries",

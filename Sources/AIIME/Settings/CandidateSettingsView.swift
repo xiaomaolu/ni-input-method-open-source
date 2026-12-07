@@ -92,7 +92,7 @@ struct CandidateSettingsView: View {
                         Text("2 个标准释义").tag(2)
                     }
                     SettingsHelp("释义排版") {
-                        Text("横向排列时释义显示在正文下方，较长英文会自动换行。")
+                        Text("横向排列时只显示当前候选的释义，过长的部分用省略号显示。")
                     }
                 }
                 Section("本地英文直输") {

@@ -112,6 +112,38 @@ enum TranslationInteractionMode: String, CaseIterable, Identifiable {
     }
 }
 
+enum PinyinInputScheme: String, CaseIterable, Identifiable {
+    case full
+    case flypy
+    case ziranma
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .full: "全拼"
+        case .flypy: "小鹤双拼"
+        case .ziranma: "自然码双拼"
+        }
+    }
+
+    var example: String {
+        switch self {
+        case .full: "nihao → 你好 · zhongguo → 中国"
+        case .flypy: "nihc → 你好 · vsgo → 中国"
+        case .ziranma: "nihk → 你好 · vsgo → 中国"
+        }
+    }
+
+    func schemaIdentifier(fuzzyMode: PinyinFuzzyMode) -> String {
+        switch self {
+        case .full: fuzzyMode.schemaIdentifier
+        case .flypy: "aiime_double_pinyin_flypy"
+        case .ziranma: "aiime_double_pinyin_ziranma"
+        }
+    }
+}
+
 enum PinyinFuzzyMode: String, CaseIterable, Identifiable {
     case precise
     case balanced
@@ -121,20 +153,20 @@ enum PinyinFuzzyMode: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .precise: "精确拼音"
-        case .balanced: "常用容错"
-        case .broad: "宽松模糊"
+        case .precise: "关闭"
+        case .balanced: "常用"
+        case .broad: "宽松"
         }
     }
 
     var summary: String {
         switch self {
         case .precise:
-            "只接受标准拼音，候选最干净。"
+            "按标准读音匹配。"
         case .balanced:
-            "支持 xz → 现在等首字母简拼，并兼容常见模糊音与错序。"
+            "兼容 z/zh、c/ch、s/sh、en/eng、in/ing。"
         case .broad:
-            "支持首字母简拼；额外兼容 n/l、f/h、an/ang 等易混读音。"
+            "额外兼容 n/l、f/h、an/ang 等易混读音。"
         }
     }
 
@@ -157,13 +189,11 @@ enum PinyinFuzzyMode: String, CaseIterable, Identifiable {
         case .balanced:
             [
                 "z/zh", "c/ch", "s/sh", "en/eng", "in/ing",
-                "相邻字母错序", "漏键",
             ]
         case .broad:
             [
                 "z/zh", "c/ch", "s/sh", "n/l", "f/h",
                 "an/ang", "en/eng", "in/ing",
-                "相邻字母错序", "漏键",
             ]
         }
     }
@@ -191,7 +221,7 @@ extension NiInputLanguage {
     var summary: String {
         switch self {
         case .simplifiedChinese:
-            "全拼、简拼、模糊音与本地词库。"
+            "全拼、小鹤双拼、自然码双拼与本地词库。"
         case .japanese:
             "罗马字输入，提供常用汉字、平假名和片假名候选。"
         case .korean:
@@ -212,6 +242,14 @@ extension NiInputLanguage {
 }
 
 typealias AIProvider = AIServiceProvider
+
+enum AICandidateModelSource: String, CaseIterable {
+    case off, local, api, jev
+}
+
+enum AITranslationModelSource: String, CaseIterable {
+    case local, api, system
+}
 
 enum AIContextScope: String, CaseIterable, Identifiable {
     case composition
@@ -331,7 +369,33 @@ struct AIPreferencesSnapshot {
 }
 
 struct PinyinPreferencesSnapshot {
+    let inputScheme: PinyinInputScheme
     let fuzzyMode: PinyinFuzzyMode
+    let abbreviationEnabled: Bool
+    let typoCorrectionEnabled: Bool
+    let fullPinyinCompatible: Bool
+
+    var schemaIdentifier: String {
+        if inputScheme != .full {
+            let identifier = inputScheme.schemaIdentifier(fuzzyMode: .precise)
+            return fullPinyinCompatible ? identifier + "_mixed" : identifier
+        }
+        if abbreviationEnabled == (fuzzyMode != .precise),
+           typoCorrectionEnabled == (fuzzyMode != .precise) {
+            return fuzzyMode.schemaIdentifier
+        }
+        return "aiime_pinyin_\(fuzzyMode.rawValue)_a\(abbreviationEnabled ? 1 : 0)_t\(typoCorrectionEnabled ? 1 : 0)"
+    }
+
+    var allowedAICandidateFuzzyPairs: [String] {
+        guard inputScheme == .full else { return [] }
+        return fuzzyMode.allowedAICandidateFuzzyPairs
+            + (typoCorrectionEnabled ? ["相邻字母错序", "漏键"] : [])
+    }
+
+    var allowsInitialAbbreviation: Bool {
+        inputScheme != .full || abbreviationEnabled
+    }
 }
 
 struct SmartPreferencesSnapshot {
@@ -348,6 +412,7 @@ enum AIIMEPreferences {
     )!
 
     enum Key {
+        static let personalEnglishLearningEnabled = "personalEnglishLearningEnabled"
         static let inputLanguage = "input.language"
         static let candidateCount = "candidate.count"
         static let candidateFontSize = "candidate.fontSize"
@@ -376,6 +441,11 @@ enum AIIMEPreferences {
         static let translationInteractionMode =
             "shortcut.translationInteractionMode"
         static let pinyinFuzzyMode = "pinyin.fuzzyMode"
+        static let pinyinInputScheme = "pinyin.inputScheme"
+        static let pinyinLastDoubleScheme = "pinyin.lastDoubleScheme"
+        static let pinyinAbbreviationEnabled = "pinyin.abbreviationEnabled"
+        static let pinyinTypoCorrectionEnabled = "pinyin.typoCorrectionEnabled"
+        static let pinyinFullCompatible = "pinyin.fullCompatible"
         static let smartLocationCandidateEnabled =
             "smart.locationCandidateEnabled"
         static let smartAddressFormat = "smart.addressFormat"
@@ -385,6 +455,8 @@ enum AIIMEPreferences {
         static let smartStockQuoteProxyEndpoint =
             "smart.stockQuoteProxyEndpoint"
         static let aiAllowed = "ai.allowed"
+        static let aiCandidateModelSource = "ai.candidateModelSource"
+        static let aiTranslationModelSource = "ai.translationModelSource"
         static let aiServiceProfiles = "ai.serviceProfiles.v1"
         static let aiActiveServiceProfileID = "ai.activeServiceProfileID"
         static let aiProvider = "ai.provider"
@@ -400,6 +472,8 @@ enum AIIMEPreferences {
         static let aiSystemTranslationEnabled = "ai.systemTranslationEnabled"
         static let aiAutomaticTranslationNetworkEnabled =
             "ai.automaticTranslationNetworkEnabled"
+        static let jevCandidateReviewEnabled = "jev.candidateReviewEnabled"
+        static let jevIncludeContext = "jev.includeContext"
     }
 
     static let applicationSupportURL = FileManager.default
@@ -424,6 +498,13 @@ enum AIIMEPreferences {
 
     static func registerDefaults() {
         let defaults = UserDefaults.standard
+        // Preserve the old precise/common/broad behavior when separating controls.
+        let legacyMode = PinyinFuzzyMode(rawValue: defaults.string(forKey: Key.pinyinFuzzyMode) ?? "") ?? .balanced
+        for key in [Key.pinyinAbbreviationEnabled, Key.pinyinTypoCorrectionEnabled] {
+            if defaults.object(forKey: key) == nil {
+                defaults.set(legacyMode != .precise, forKey: key)
+            }
+        }
         let needsInlineShortcutMigration = defaults.object(
             forKey: Key.inlineTranslationShortcut
         ) == nil
@@ -457,6 +538,9 @@ enum AIIMEPreferences {
             Key.translationInteractionMode:
                 TranslationInteractionMode.inlineReplacement.rawValue,
             Key.pinyinFuzzyMode: PinyinFuzzyMode.balanced.rawValue,
+            Key.pinyinInputScheme: PinyinInputScheme.full.rawValue,
+            Key.pinyinLastDoubleScheme: PinyinInputScheme.flypy.rawValue,
+            Key.pinyinFullCompatible: false,
             Key.smartLocationCandidateEnabled: true,
             Key.smartAddressFormat: SmartAddressFormat.full.rawValue,
             Key.smartMarketCandidateEnabled: true,
@@ -474,21 +558,32 @@ enum AIIMEPreferences {
             Key.aiTranslationEnabled: true,
             Key.aiSystemTranslationEnabled: true,
             Key.aiAutomaticTranslationNetworkEnabled: false,
+            Key.jevCandidateReviewEnabled: false,
+            Key.jevIncludeContext: true,
         ])
+        // Freeze the old shared source once so choosing a model for one
+        // purpose cannot silently change the other purpose.
+        let legacySource = AIInferenceSource.selected(in: defaults)
+        if defaults.object(forKey: Key.aiCandidateModelSource) == nil {
+            let legacyEnabled = legacySource == .local
+                ? AIInferenceSource.localCandidatesEnabled(in: defaults)
+                : defaults.bool(forKey: Key.aiCandidateReferenceEnabled)
+            let candidateSource: AICandidateModelSource = !legacyEnabled ? .off
+                : (legacySource == .local
+                    ? (defaults.bool(forKey: Key.jevCandidateReviewEnabled) ? .jev : .local)
+                    : .api)
+            defaults.set(candidateSource.rawValue,
+                         forKey: Key.aiCandidateModelSource)
+        }
+        if defaults.object(forKey: Key.aiTranslationModelSource) == nil {
+            defaults.set(legacySource == .local ? AITranslationModelSource.local.rawValue
+                         : AITranslationModelSource.api.rawValue,
+                         forKey: Key.aiTranslationModelSource)
+        }
         if needsInlineShortcutMigration, legacyTripleSpaceEnabled == false {
             defaults.set(
                 InlineTranslationShortcut.disabled.rawValue,
                 forKey: Key.inlineTranslationShortcut
-            )
-        }
-        // 0.3.11 and earlier exposed this as a picker. Migrate every persisted
-        // value so stale settings can never place the AI reference in slot 1.
-        if defaults.integer(forKey: Key.aiCandidatePosition)
-            != AICandidatePlacementPolicy.fixedPosition
-        {
-            defaults.set(
-                AICandidatePlacementPolicy.fixedPosition,
-                forKey: Key.aiCandidatePosition
             )
         }
         _ = ensureAIServiceProfiles(in: defaults)
@@ -723,7 +818,13 @@ enum AIIMEPreferences {
             forKey: Key.pinyinFuzzyMode
         ) ?? ""
         return PinyinPreferencesSnapshot(
-            fuzzyMode: PinyinFuzzyMode(rawValue: rawValue) ?? .balanced
+            inputScheme: PinyinInputScheme(rawValue: UserDefaults.standard.string(
+                forKey: Key.pinyinInputScheme
+            ) ?? "") ?? .full,
+            fuzzyMode: PinyinFuzzyMode(rawValue: rawValue) ?? .balanced,
+            abbreviationEnabled: UserDefaults.standard.bool(forKey: Key.pinyinAbbreviationEnabled),
+            typoCorrectionEnabled: UserDefaults.standard.bool(forKey: Key.pinyinTypoCorrectionEnabled),
+            fullPinyinCompatible: UserDefaults.standard.bool(forKey: Key.pinyinFullCompatible)
         )
     }
 
@@ -756,20 +857,73 @@ enum AIIMEPreferences {
     }
 
     static var aiSnapshot: AIPreferencesSnapshot {
+        snapshot(for: candidateModelSource == .api ? .online : .local,
+                 candidateDisabled: candidateModelSource == .off)
+    }
+
+    static var candidateModelSource: AICandidateModelSource {
+        let defaults = UserDefaults.standard
+        if let value = defaults.string(forKey: Key.aiCandidateModelSource),
+           let source = AICandidateModelSource(rawValue: value) { return source }
+        let source = AIInferenceSource.selected(in: defaults)
+        let enabled = source == .local
+            ? AIInferenceSource.localCandidatesEnabled(in: defaults)
+            : defaults.bool(forKey: Key.aiCandidateReferenceEnabled)
+        return !enabled ? .off : (source == .local ? .local : .api)
+    }
+
+    static var translationModelSource: AITranslationModelSource {
+        let defaults = UserDefaults.standard
+        if let value = defaults.string(forKey: Key.aiTranslationModelSource),
+           let source = AITranslationModelSource(rawValue: value) { return source }
+        return AIInferenceSource.selected(in: defaults) == .local ? .local : .api
+    }
+
+    static var candidateTranslationCacheScope: String {
+        let preferences = translationSnapshot
+        let source = translationModelSource
+        let model = source == .local
+            ? (UserDefaults.standard.string(forKey: LocalModelCenter.selectedKey) ?? preferences.model)
+            : preferences.resolvedTranslationModel
+        return CandidateTranslationPolicy.cacheScope(
+            provider: "\(source.rawValue):\(preferences.provider.rawValue):system=\(preferences.systemTranslationEnabled)",
+            endpoint: source == .api ? preferences.endpoint : "",
+            model: model
+        )
+    }
+
+    static var aiCandidatePosition: Int {
+        AICandidatePlacementPolicy.position(UserDefaults.standard.integer(forKey: Key.aiCandidatePosition),
+                                            pageSize: candidateSnapshot.count)
+    }
+
+    static var translationSnapshot: AIPreferencesSnapshot {
+        let source = translationModelSource
+        return snapshot(for: source == .api ? .online : .local,
+                        systemOnly: source == .system)
+    }
+
+    private static func snapshot(for source: AIInferenceSource,
+                                 systemOnly: Bool = false,
+                                 candidateDisabled: Bool = false) -> AIPreferencesSnapshot {
         let defaults = UserDefaults.standard
         // Local selection never falls through to a paid/cloud service while
         // loading, disabled by an error, or restarting after a crash.
-        if AIInferenceSource.selected(in: defaults) == .local {
+        if source == .local || systemOnly {
             let configuration = defaults.bool(forKey: LocalModelCenter.enabledKey)
-                ? LocalModelConnection.shared.configuration : nil
+                && !systemOnly ? LocalModelConnection.shared.configuration : nil
             return AIPreferencesSnapshot(
                 serviceProfileID: nil,
                 localAPIKey: configuration?.apiKey,
                 allowed: configuration != nil,
-                candidateReferenceEnabled: AIInferenceSource.localCandidatesEnabled(in: defaults),
-                candidatePosition: AICandidatePlacementPolicy.fixedPosition,
+                candidateReferenceEnabled: !candidateDisabled
+                    && LocalModelCatalog.model(defaults.string(forKey: LocalModelCenter.selectedKey))?.supportsCandidates != false
+                    && AIInferenceSource.localCandidatesEnabled(in: defaults),
+                candidatePosition: aiCandidatePosition,
                 translationEnabled: defaults.bool(forKey: Key.aiTranslationEnabled),
-                systemTranslationEnabled: defaults.bool(forKey: Key.aiSystemTranslationEnabled),
+                systemTranslationEnabled: systemOnly || (configuration?.model != PlamoTranslationPolicy.modelID
+                    && configuration?.model != OpusTranslationPolicy.modelID
+                    && defaults.bool(forKey: Key.aiSystemTranslationEnabled)),
                 automaticTranslationNetworkEnabled: true,
                 provider: .niLocal, endpoint: configuration?.endpoint ?? "",
                 model: configuration?.model ?? "", translationModel: "",
@@ -781,10 +935,10 @@ enum AIIMEPreferences {
             serviceProfileID: activeAIServiceProfileID,
             localAPIKey: nil,
             allowed: defaults.bool(forKey: Key.aiAllowed),
-            candidateReferenceEnabled: defaults.bool(
+            candidateReferenceEnabled: !candidateDisabled && defaults.bool(
                 forKey: Key.aiCandidateReferenceEnabled
             ),
-            candidatePosition: AICandidatePlacementPolicy.fixedPosition,
+            candidatePosition: aiCandidatePosition,
             translationEnabled: defaults.bool(
                 forKey: Key.aiTranslationEnabled
             ),
@@ -809,5 +963,13 @@ enum AIIMEPreferences {
                 forKey: Key.aiConfirmBeforeSending
             )
         )
+    }
+
+    static var jevCandidateReviewEnabled: Bool {
+        candidateModelSource == .jev
+    }
+
+    static var jevIncludeContext: Bool {
+        UserDefaults.standard.bool(forKey: Key.jevIncludeContext)
     }
 }

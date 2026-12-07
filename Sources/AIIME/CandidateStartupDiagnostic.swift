@@ -38,6 +38,7 @@ final class CandidateStartupDiagnostic: NSObject, NSApplicationDelegate {
             // An idle / empty composition must not unhide the application.
             controller.show(preedit: "", candidates: [], highlightedIndex: 0, caretRect: .zero)
             let idlePreserved = NSApp.isHidden == hiddenBeforeEmpty
+            let presentationFrontmostPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
             let started = ProcessInfo.processInfo.systemUptime
             present()
             let first = CandidateWindowController.startupDiagnosticState
@@ -62,6 +63,11 @@ final class CandidateStartupDiagnostic: NSObject, NSApplicationDelegate {
                 let passed = hiddenBeforeEmpty == launchHidden && idlePreserved
                     && firstSucceeded && stable && focusPreserved && dismissed
                 print("stable_surface=\(stable)")
+                print("focus_launch_pid=\(frontmostPID ?? -1)")
+                print("focus_presentation_pid=\(presentationFrontmostPID ?? -1)")
+                print("focus_final_pid=\(NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1)")
+                print("application_active=\(NSApp.isActive)")
+                print("candidate_panel_key=\(state.key)")
                 print("focus_preserved=\(focusPreserved)")
                 print("dismissed=\(dismissed)")
                 print("result=\(passed ? "PASS" : "FAIL")")

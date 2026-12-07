@@ -2,10 +2,15 @@ import AIIMEAI
 import SwiftUI
 
 struct PersonalLexiconSettingsView: View {
-    @StateObject private var model = PersonalLexiconSettingsModel()
+    @AppStorage(AIIMEPreferences.Key.personalEnglishLearningEnabled) private var englishLearningEnabled = true
+    @StateObject private var model: PersonalLexiconSettingsModel
     @State private var pendingRemoval: LocalCandidateMemoryEntry?
     @State private var showClearLearnedConfirmation = false
     @State private var showClearAllConfirmation = false
+
+    init(store: LocalCandidateMemoryStore = PersonalLexiconStore.shared) {
+        _model = StateObject(wrappedValue: PersonalLexiconSettingsModel(store: store))
+    }
 
     var body: some View {
         SettingsPage(
@@ -76,22 +81,11 @@ struct PersonalLexiconSettingsView: View {
                 }
 
                 Divider()
-
-                Label(
-                    "手动词条立即生效；自动学习的 AI/英文候选选择 2 次后出现。",
-                    systemImage: "checkmark.circle"
-                )
-                .font(.callout)
-                Label(
-                    "所有 Ni 记忆都排在 Rime 的本地首选之后，不会抢走第 1 候选。",
-                    systemImage: "list.number"
-                )
-                .font(.callout)
-                Label(
-                    "普通中文的使用频率仍由 Rime 自动学习，无需手动维护数据库。",
-                    systemImage: "internaldrive"
-                )
-                .font(.callout)
+                Toggle("自动记住常用英文和邮箱", isOn: $englishLearningEnabled)
+                Text("同一个英文或邮箱输入 2 次后，下次输入前 3 个字符即可补全。")
+                    .font(.callout)
+                Text("手动添加的缩写立即生效。")
+                    .font(.callout).foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.top, 4)
@@ -101,20 +95,24 @@ struct PersonalLexiconSettingsView: View {
     private var addCard: some View {
         GroupBox("添加词条") {
             VStack(alignment: .leading, spacing: 10) {
-                TextField("拼音或英文编码，例如 xianzai", text: $model.newComposition)
-                    .textFieldStyle(.roundedBorder)
-                HStack(spacing: 10) {
-                    TextField("候选词，例如 现在", text: $model.newCandidate)
-                        .textFieldStyle(.roundedBorder)
-                    Button("添加并固定") {
-                        model.addEntry()
+                Grid(alignment: .leading) {
+                    GridRow {
+                        Text("输入缩写")
+                        TextField("例如 yx", text: $model.newComposition)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(!model.canAdd)
+                    GridRow {
+                        Text("上屏内容")
+                        TextField("例如 you@example.com", text: $model.newCandidate)
+                            .onSubmit { if model.canAdd { model.addEntry() } }
+                    }
                 }
-                Text("空格、声调符号和大小写会自动归一化；同一词条重复添加会安全合并。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                .textFieldStyle(.roundedBorder)
+                HStack {
+                    Spacer()
+                    Button("添加并固定") { model.addEntry() }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(!model.canAdd)
+                }
             }
             .padding(.top, 4)
         }
@@ -132,7 +130,7 @@ struct PersonalLexiconSettingsView: View {
                         systemImage: "character.book.closed",
                         description: Text(
                             model.searchText.isEmpty
-                                ? "手动添加，或在候选窗中连续选择 AI/英文候选 2 次。"
+                                ? "手动添加词条，或通过 Ni 完成英文、邮箱输入 2 次。"
                                 : "换个拼音或词语试试。"
                         )
                     )
@@ -219,7 +217,7 @@ struct PersonalLexiconSettingsView: View {
                 Text(entry.candidate)
                     .font(.body.weight(.medium))
                     .textSelection(.enabled)
-                Text(entry.composition)
+                Text("缩写  \(entry.composition)")
                     .font(.callout.monospaced())
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
@@ -252,5 +250,34 @@ struct PersonalLexiconSettingsView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
+    }
+    static func renderDiagnosticPreview(to url: URL) throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = LocalCandidateMemoryStore(fileURL: directory.appendingPathComponent("preview.json"))
+        try store.addPersonalEntry(composition: "yx", candidate: "bluue@example.com")
+        try store.addPersonalEntry(composition: "name", candidate: "Bluue")
+        let controller = NSHostingController(rootView: PersonalLexiconSettingsView(store: store)
+            .frame(width: 690, height: 900)
+            .background(Color(nsColor: .windowBackgroundColor)))
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 690, height: 900),
+            styleMask: .borderless, backing: .buffered, defer: false
+        )
+        window.contentViewController = controller
+        window.setContentSize(NSSize(width: 690, height: 900))
+        window.orderFrontRegardless()
+        controller.view.layoutSubtreeIfNeeded()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+        controller.view.layoutSubtreeIfNeeded()
+        guard let bitmap = controller.view.bitmapImageRepForCachingDisplay(in: controller.view.bounds) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        controller.view.cacheDisplay(in: controller.view.bounds, to: bitmap)
+        guard let data = bitmap.representation(using: .png, properties: [:]) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        try data.write(to: url, options: .atomic)
+        window.orderOut(nil)
     }
 }

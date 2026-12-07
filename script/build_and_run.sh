@@ -76,6 +76,7 @@ prepare_input_source_for_rebuild() {
 build_input_method() {
     "$PROJECT_ROOT/script/bootstrap_librime.sh"
     bash "$PROJECT_ROOT/script/bootstrap_local_runtime.sh"
+    bash "$PROJECT_ROOT/script/bootstrap_opus_runtime.sh"
     swift test --package-path "$PROJECT_ROOT" --scratch-path "$BUILD_PATH"
     swift build \
         --package-path "$PROJECT_ROOT" \
@@ -91,12 +92,14 @@ build_input_method() {
     local smoke_user_data="$BUILD_PATH/rime-smoke-user"
     rm -rf "$smoke_user_data"
     mkdir -p "$smoke_user_data"
-    DYLD_LIBRARY_PATH="$PROJECT_ROOT/Vendor/librime/lib" \
+    DYLD_LIBRARY_PATH="$PROJECT_ROOT/Vendor/librime/lib:$PROJECT_ROOT/Vendor/librime/lib/rime-plugins" \
         "$smoke_binary" "$PROJECT_ROOT/resources/rime" "$smoke_user_data"
     if [[ "$UNIVERSAL_BUILD" == "1" ]]; then
         local arm_triple="arm64-apple-macosx14.0"
         local intel_triple="x86_64-apple-macosx14.0"
         local arm_binary intel_binary
+        local arch_build_root="$BUILD_PATH/aiime-arch-build"
+        mkdir -p "$arch_build_root"
 
         # SwiftPM's combined `--arch arm64 --arch x86_64` path can leave its
         # SwiftBuild service waiting forever before starting a compiler task.
@@ -113,6 +116,10 @@ build_input_method() {
             --configuration "$BUILD_CONFIGURATION" \
             --triple "$arm_triple" \
             --show-bin-path)/$APP_NAME"
+        # Xcode's SwiftBuild may report the same product path for both triples.
+        # Preserve the first executable before building the second one.
+        cp "$arm_binary" "$arch_build_root/$APP_NAME-arm64"
+        lipo "$arch_build_root/$APP_NAME-arm64" -verify_arch arm64
 
         swift build \
             --package-path "$PROJECT_ROOT" \
@@ -126,11 +133,14 @@ build_input_method() {
             --configuration "$BUILD_CONFIGURATION" \
             --triple "$intel_triple" \
             --show-bin-path)/$APP_NAME"
+        cp "$intel_binary" "$arch_build_root/$APP_NAME-x86_64"
+        lipo "$arch_build_root/$APP_NAME-x86_64" -verify_arch x86_64
 
         mkdir -p "$(dirname "$UNIVERSAL_APP_BINARY")"
-        lipo -create "$arm_binary" "$intel_binary" \
+        lipo -create "$arch_build_root/$APP_NAME-arm64" "$arch_build_root/$APP_NAME-x86_64" \
             -output "$UNIVERSAL_APP_BINARY"
-        lipo "$UNIVERSAL_APP_BINARY" -verify_arch arm64 x86_64
+        lipo "$UNIVERSAL_APP_BINARY" -verify_arch arm64
+        lipo "$UNIVERSAL_APP_BINARY" -verify_arch x86_64
     else
         swift build \
             --package-path "$PROJECT_ROOT" \
@@ -156,10 +166,14 @@ stage_bundle() {
     mkdir -p "$APP_MACOS" "$APP_RESOURCES" "$APP_FRAMEWORKS"
     local local_runtime="$APP_CONTENTS/Helpers/LocalAI"
     mkdir -p "$local_runtime"
-    local runtime_source="$PROJECT_ROOT/.build/ni-local-runtime/b10816"
+    local runtime_source="$PROJECT_ROOT/.build/ni-local-runtime/b12405"
     cp "$runtime_source/llama-server" "$local_runtime/llama-server"
     cp "$runtime_source/LICENSE" "$APP_RESOURCES/LocalRuntime-LICENSE.txt"
     cp "$PROJECT_ROOT/resources/LocalModels-LICENSE.txt" "$APP_RESOURCES/LocalModels-LICENSE.txt"
+    cp "$PROJECT_ROOT/resources/PLaMo-LICENSE.txt" "$APP_RESOURCES/PLaMo-LICENSE.txt"
+    cp "$PROJECT_ROOT/resources/OPUS-NOTICES.txt" "$APP_RESOURCES/OPUS-NOTICES.txt"
+    cp "$PROJECT_ROOT/.build/opus-runtime/bin/NiOpusRuntime" "$local_runtime/NiOpusRuntime"
+    cp -P "$PROJECT_ROOT/.build/opus-runtime/bin/"*.dylib "$local_runtime/"
     # Keep aliases to versioned dylibs intact for dyld. Upstream's dylibs use
     # relative rpaths, so the complete dependency set stays inside Helpers.
     cp -P "$runtime_source/"*.dylib "$local_runtime/"
@@ -168,10 +182,12 @@ stage_bundle() {
         -o "$APP_CONTENTS/Helpers/NiLocalModelHost"
     cp "$build_binary" "$APP_BINARY"
     if [[ "$UNIVERSAL_BUILD" == "1" ]]; then
-        lipo "$APP_BINARY" -verify_arch arm64 x86_64
+        lipo "$APP_BINARY" -verify_arch arm64
+        lipo "$APP_BINARY" -verify_arch x86_64
     fi
     cp "$PROJECT_ROOT/Vendor/librime/lib/librime.1.17.0.dylib" \
         "$APP_FRAMEWORKS/librime.1.dylib"
+    cp "$PROJECT_ROOT/Vendor/librime/lib/rime-plugins/librime-octagram.dylib" "$APP_FRAMEWORKS/"
     local sparkle_framework
     sparkle_framework="$BUILD_PATH/artifacts/sparkle/Sparkle/Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework"
     if [[ ! -d "$sparkle_framework" ]]; then
@@ -219,9 +235,11 @@ stage_bundle() {
         codesign "${nested_signing_options[@]}" "$library"
     done < <(find "$local_runtime" -type f -name '*.dylib')
     codesign "${nested_signing_options[@]}" "$local_runtime/llama-server"
+    codesign "${nested_signing_options[@]}" "$local_runtime/NiOpusRuntime"
     codesign "${nested_signing_options[@]}" "$APP_CONTENTS/Helpers/NiLocalModelHost"
     codesign "${nested_signing_options[@]}" \
         "$APP_FRAMEWORKS/librime.1.dylib"
+    codesign "${nested_signing_options[@]}" "$APP_FRAMEWORKS/librime-octagram.dylib"
     local sparkle_version="$APP_FRAMEWORKS/Sparkle.framework/Versions/B"
     codesign "${nested_signing_options[@]}" \
         "$sparkle_version/XPCServices/Installer.xpc"
@@ -284,6 +302,12 @@ stage_bundle() {
     test -f "$APP_RESOURCES/RimeData/LICENSE.essay-simp-LGPL-3.0"
     test -f "$APP_RESOURCES/RimeData/aiime_pinyin_precise.schema.yaml"
     test -f "$APP_RESOURCES/RimeData/aiime_pinyin_broad.schema.yaml"
+    test -f "$APP_RESOURCES/RimeData/aiime_double_pinyin_flypy.schema.yaml"
+    test -f "$APP_RESOURCES/RimeData/aiime_double_pinyin_ziranma.schema.yaml"
+    for schema_file in "$PROJECT_ROOT"/resources/rime/*.schema.yaml; do
+        test -f "$APP_RESOURCES/RimeData/$(basename "$schema_file")"
+    done
+    test -f "$APP_RESOURCES/RimeData/LICENSE.rime-double-pinyin"
     [[ "$(plutil -extract LSHasLocalizedDisplayName raw "$plist")" \
         == "true" ]]
     [[ "$(plutil -extract CFBundleDisplayName raw "$plist")" \
@@ -310,7 +334,7 @@ stage_bundle() {
     [[ "$(sips -g hasAlpha "$APP_RESOURCES/$menu_icon" 2>/dev/null \
         | awk '/hasAlpha:/ { print $2 }')" == "yes" ]]
     bash "$PROJECT_ROOT/script/run_isolated_app_diagnostics.sh" "$APP_BUNDLE" \
-        --diagnose-bundle --diagnose-session --diagnose-candidate-window \
+        --diagnose-bundle --diagnose-session --diagnose-personal-completion --diagnose-candidate-window \
         --diagnose-settings --diagnose-updater
     local linked_libraries
     linked_libraries="$(otool -L "$APP_BINARY")"

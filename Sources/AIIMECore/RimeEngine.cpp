@@ -1,11 +1,15 @@
 #include "AIIMECore/RimeEngine.hpp"
 
+#include "WordCorrection.hpp"
+#include "MixedReadings.hpp"
 #include <filesystem>
 #include <algorithm>
 #include <mutex>
 #include <utility>
 
 #include <rime_api.h>
+
+void rime_require_module_octagram();
 
 namespace aiime {
 namespace {
@@ -23,6 +27,7 @@ class RimeRuntime {
 
   ~RimeRuntime() {
     if (initialized_) {
+      if (shadow_) api_->destroy_session(shadow_);
       api_->finalize();
     }
   }
@@ -30,6 +35,9 @@ class RimeRuntime {
   RimeApi* api() const { return api_; }
   bool ready() const { return initialized_; }
   const std::string& error_message() const { return error_message_; }
+  const WordCorrection& corrections() const { return *corrections_; }
+  RimeSessionId shadow() const { return shadow_; }
+  const MixedReadings& readings() const { return *readings_; }
   std::mutex& mutex() { return mutex_; }
 
  private:
@@ -63,19 +71,35 @@ class RimeRuntime {
     traits.min_log_level = 2;
     traits.log_dir = "";
 
+    rime_require_module_octagram();
+    const char* modules[] = {"default", "octagram", nullptr};
+    traits.modules = modules;
     api_->setup(&traits);
-    api_->initialize(nullptr);
+    api_->initialize(&traits);
     api_->start_maintenance(True);
     api_->join_maintenance_thread();
+    readings_ = std::make_unique<MixedReadings>(shared_data_path_);
+    corrections_ = std::make_unique<WordCorrection>(shared_data_path_);
+    // Prepare the read-only decoder once, before the interactive session selects
+    // the user's schema. Reuse it under the runtime mutex across clients.
+    if (RIME_API_AVAILABLE(api_,set_input)) {
+      shadow_ = api_->create_session();
+      if (shadow_ && !api_->select_schema(shadow_, "aiime_mixed_context")) {
+        api_->destroy_session(shadow_); shadow_ = 0;
+      }
+    }
     initialized_ = true;
   }
 
   std::string shared_data_path_;
   std::string user_data_path_;
   RimeApi* api_ = nullptr;
+  RimeSessionId shadow_ = 0;
   bool initialized_ = false;
   std::string error_message_;
   std::mutex mutex_;
+  std::unique_ptr<MixedReadings> readings_;
+  std::unique_ptr<WordCorrection> corrections_;
 };
 
 std::string CopyCString(const char* value) {
@@ -195,6 +219,9 @@ struct RimeEngine::Implementation {
   int page_size = 5;
   size_t candidate_offset = 0;
   std::string active_schema_identifier;
+  std::string last_mixed;
+  std::vector<std::string> mixed_results;
+  std::string last_correction_input, last_correction;
 };
 
 RimeEngine::RimeEngine(std::string shared_data_path,
@@ -243,7 +270,7 @@ void RimeEngine::SetCandidatePageSize(int page_size) {
     return;
   }
   std::lock_guard<std::mutex> lock(implementation_->runtime.mutex());
-  const int clamped_size = std::clamp(page_size, 3, 9);
+  const int clamped_size = std::clamp(page_size, 3, 36);
   if (clamped_size != implementation_->page_size) {
     implementation_->page_size = clamped_size;
     implementation_->candidate_offset = 0;
@@ -386,6 +413,70 @@ RimeResult RimeEngine::SelectHighlightedCandidate() {
     state.candidate_offset = 0;
   }
   return state.Snapshot(handled);
+}
+
+std::string RimeEngine::WordSuggestion() const {
+  if (!ready() || implementation_->candidate_offset != 0) return {};
+  const auto& schema = implementation_->active_schema_identifier;
+  if (schema != "aiime_pinyin" && schema != "aiime_pinyin_broad" &&
+      !(schema.rfind("aiime_pinyin_",0) == 0 && schema.size() >= 3 &&
+        schema.compare(schema.size()-3, 3, "_t1") == 0)) return {};
+  auto raw = RawInput();
+  if (implementation_->last_correction_input != raw) {
+    implementation_->last_correction = implementation_->runtime.corrections().suggest(raw);
+    implementation_->last_correction_input = std::move(raw);
+  }
+  return implementation_->last_correction;
+}
+
+std::vector<std::string> RimeEngine::MixedSuggestions(const std::string& preedit) {
+  auto& st=*implementation_;
+  std::lock_guard<std::mutex> lock(st.runtime.mutex());
+  if (!ready() || st.candidate_offset || st.active_schema_identifier.find("aiime_pinyin")!=0) return {};
+  if (preedit==st.last_mixed) return st.mixed_results;
+  st.last_mixed=preedit;
+  auto& out=st.mixed_results; out.clear();
+  if (preedit.size()>100) return {};
+  std::vector<std::string> parts;
+  std::string part, anchored;
+  bool abbreviated=false, full=false;
+  auto flush=[&]{
+    if(part.empty()) return;
+    bool initial=(part.size()==1 && part.find_first_of("bpmfdtnlgkhjqxrzcsyw")!=std::string::npos)
+                 || part=="zh" || part=="sh" || part=="ch";
+    abbreviated|=initial; full|=!initial && part.size()>=2;
+    if(!anchored.empty()) anchored+="'";
+    anchored+=part; parts.push_back(part); part.clear();
+  };
+  for(char c:preedit) {
+    if(c==' ' || c==39) flush();
+    else if(c>='a' && c<='z') part+=c;
+    else return {};
+  }
+  flush();
+  if (!abbreviated || !full || parts.size()<5 || parts.size()>24) return {};
+  auto api=st.runtime.api();
+  const auto shadow=st.runtime.shadow();
+  if(!shadow) return {};
+  auto probe=[&](const std::string& input) {
+    if (!api->set_input(shadow,input.c_str())) return;
+    RimeCandidateListIterator it={};
+    if(!api->candidate_list_from_index(shadow,&it,0)) return;
+    for(int i=0;i<3 && api->candidate_list_next(&it);++i) {
+      std::string text=CopyCString(it.candidate.text);
+      if(text.size()==3*parts.size() && std::find(out.begin(),out.end(),text)==out.end()) out.push_back(text);
+    }
+    api->candidate_list_end(&it);
+  };
+  auto expanded=st.runtime.readings().expand(parts);
+  probe(expanded);
+  if(expanded!=anchored) probe(anchored);
+  return out;
+}
+
+bool RimeEngine::FirstPage() const {
+  std::lock_guard<std::mutex> lock(implementation_->runtime.mutex());
+  return ready() && implementation_->candidate_offset == 0;
 }
 
 std::string RimeEngine::RawInput() const {

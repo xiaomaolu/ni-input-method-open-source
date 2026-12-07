@@ -6,6 +6,7 @@ import AIIMEAI
 enum AIIMEKeychain {
     private static let service = "com.bluuemp.inputmethod.aiime.ai"
     private static let aiAccount = "provider-api-key"
+    private static let jevAccount = "jev-typesafe-api-key"
     private static let twelveDataAccount = "twelve-data-api-key"
     static let credentialsDidLoad = Notification.Name("com.bluuemp.ni.credentialsDidLoad")
     private static let inputCache = AICredentialCache(loader: { profileID in
@@ -40,6 +41,7 @@ enum AIIMEKeychain {
             guard notification.object as? String != processToken else { return }
             inputCache.invalidateAll()
             marketInputCache.invalidateAll()
+            jevInputCache.invalidateAll()
         }
     }()
 
@@ -63,6 +65,10 @@ enum AIIMEKeychain {
     }
 
     private static let marketCredentialID = UUID()
+    private static let jevCredentialID = UUID()
+    private static let jevInputCache = AICredentialCache(loader: { _ in
+        try? read(account: jevAccount, allowInteraction: false)
+    })
     private static let marketInputCache = AICredentialCache(loader: { _ in
         try? read(account: twelveDataAccount, allowInteraction: false)
     })
@@ -81,6 +87,27 @@ enum AIIMEKeychain {
             throw KeychainError.credentialNotReady
         }
         return value
+    }
+
+    static func inputJevAPIKeyWhenReady() async throws -> String {
+        observeCredentialChangesIfNeeded()
+        guard let value = try await jevInputCache.valueWhenReady(for: jevCredentialID),
+              !value.isEmpty else {
+            throw KeychainError.credentialNotReady
+        }
+        return value
+    }
+
+    static func readJevAPIKey() throws -> String {
+        let value = try read(account: jevAccount)
+        jevInputCache.store(value, for: jevCredentialID)
+        return value
+    }
+
+    static func saveJevAPIKey(_ value: String) throws {
+        try save(value, account: jevAccount)
+        jevInputCache.store(value.trimmingCharacters(in: .whitespacesAndNewlines), for: jevCredentialID)
+        notifyCredentialChanges()
     }
 
     enum KeychainError: LocalizedError {

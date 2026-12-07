@@ -1,0 +1,94 @@
+# Double-pinyin algebra and preedit adapted from rime/rime-double-pinyin
+# 01a13287cbd27819be1c34fa1ddc1b3643d5001b, double_pinyin.schema.yaml
+# Rime Developers / 佛振; 小鹤 layout by 鶴. GPL-3.0, see LICENSE.rime-double-pinyin.
+# Mixed-mode adaptation 2026-11-15: retain full-pinyin codes and protect full syllables in preedit.
+# Ni adaptation 2026-11-15: Ni dictionary, shared user learning and punctuation.
+# Rime schema
+# encoding: utf-8
+
+__include: aiime_pinyin_precise.schema:/
+schema:
+  schema_id: aiime_double_pinyin_ziranma_mixed
+  name: Ni输入法 · 自然码双拼
+  version: "1.0"
+
+speller:
+  algebra:
+    - erase/^xx$/
+    - erase/^(n|m|ng|hm|hng)$/
+    - xform/^(.+)$/$1#$1/
+    - derive/^([jqxy])u(?=#)/$1v/
+    - derive/^([aoe])([ioun])(?=#)/$1$1$2/
+    - xform/^([aoe])(ng)?(?=#)/$1$1$2/
+    - xform/iu(?=#)/Q/
+    - xform/[iu]a(?=#)/W/
+    - xform/[uv]an(?=#)/R/
+    - xform/[uv]e(?=#)/T/
+    - xform/ing(?=#)|uai(?=#)/Y/
+    - xform/^sh/U/
+    - xform/^ch/I/
+    - xform/^zh/V/
+    - xform/uo(?=#)/O/
+    - xform/[uv]n(?=#)/P/
+    - xform/i?ong(?=#)/S/
+    - xform/[iu]ang(?=#)/D/
+    - xform/(.)en(?=#)/$1F/
+    - xform/(.)eng(?=#)/$1G/
+    - xform/(.)ang(?=#)/$1H/
+    - xform/ian(?=#)/M/
+    - xform/(.)an(?=#)/$1J/
+    - xform/iao(?=#)/C/
+    - xform/(.)ao(?=#)/$1K/
+    - xform/(.)ai(?=#)/$1L/
+    - xform/(.)ei(?=#)/$1Z/
+    - xform/ie(?=#)/X/
+    - xform/ui(?=#)/V/
+    - xform/(.)ou(?=#)/$1B/
+    - xform/in(?=#)/N/
+    - xlit/QWRTYUIOPSDFGHMJCKLZXVBN/qwrtyuiopsdfghmjcklzxvbn/
+    - derive/^([^#]+)#(.+)$/$2/
+    - xform/^([^#]+)#.+$/$1/
+    - abbrev/^(.).+$/$1/
+
+translator:
+  prism: aiime_double_pinyin_ziranma_mixed
+  preedit_format:
+    - xform/(^|[ '])([a-z]{3,})(?=$|[ '])/$1<$2>/
+    - xform/([bpmnljqxy])n(?=[a-zü]*($|[ ']))/$1in/
+    - xform/(\w)g(?=[a-zü]*($|[ ']))/$1eng/
+    - xform/(\w)q(?=[a-zü]*($|[ ']))/$1iu/
+    - xform/([gkhvuirzcs])w(?=[a-zü]*($|[ ']))/$1ua/
+    - xform/(\w)w(?=[a-zü]*($|[ ']))/$1ia/
+    - xform/([dtnlgkhjqxyvuirzcs])r(?=[a-zü]*($|[ ']))/$1uan/
+    - xform/(\w)t(?=[a-zü]*($|[ ']))/$1ve/
+    - xform/([gkhvuirzcs])y(?=[a-zü]*($|[ ']))/$1uai/
+    - xform/(\w)y(?=[a-zü]*($|[ ']))/$1ing/
+    - xform/([dtnlgkhvuirzcs])o(?=[a-zü]*($|[ ']))/$1uo/
+    - xform/(\w)p(?=[a-zü]*($|[ ']))/$1un/
+    - xform/([jqx])s(?=[a-zü]*($|[ ']))/$1iong/
+    - xform/(\w)s(?=[a-zü]*($|[ ']))/$1ong/
+    - xform/([jqxnl])d(?=[a-zü]*($|[ ']))/$1iang/
+    - xform/(\w)d(?=[a-zü]*($|[ ']))/$1uang/
+    - xform/(\w)f(?=[a-zü]*($|[ ']))/$1en/
+    - xform/(\w)h(?=[a-zü]*($|[ ']))/$1ang/
+    - xform/(\w)j(?=[a-zü]*($|[ ']))/$1an/
+    - xform/(\w)k(?=[a-zü]*($|[ ']))/$1ao/
+    - xform/(\w)l(?=[a-zü]*($|[ ']))/$1ai/
+    - xform/(\w)z(?=[a-zü]*($|[ ']))/$1ei/
+    - xform/(\w)x(?=[a-zü]*($|[ ']))/$1ie/
+    - xform/(\w)c(?=[a-zü]*($|[ ']))/$1iao/
+    - xform/([dtgkhvuirzcs])v(?=[a-zü]*($|[ ']))/$1ui/
+    - xform/(\w)b(?=[a-zü]*($|[ ']))/$1ou/
+    - xform/(\w)m(?=[a-zü]*($|[ ']))/$1ian/
+    - xform/([aoe])\1(\w)(?=[a-zü]*($|[ ']))/$1$2/
+    - xform/(^|[ '])([aoe])\2(?=$|[ '])(?=[a-zü]*($|[ ']))/$1$2/
+    - xform/(^|[ '])v(?=[a-zü]*($|[ ']))/$1zh/
+    - xform/(^|[ '])i(?=[a-zü]*($|[ ']))/$1ch/
+    - xform/(^|[ '])u(?=[a-zü]*($|[ ']))/$1sh/
+    - xform/([jqxy])v(?=[a-zü]*($|[ ']))/$1u/
+    - xform/([nl])v(?=[a-zü]*($|[ ']))/$1ü/
+    - xform/<([^>]+)>/$1/
+
+# Read-only sentence alternatives use the same keyboard layout.
+unlearned:
+  prism: aiime_double_pinyin_ziranma_mixed

@@ -5,12 +5,19 @@ import Foundation
 public enum TranslationDisplayFormatter {
     public static func summary(
         _ value: String?,
+        source: String? = nil,
         maximumMeanings: Int = 1,
         maximumCharacters: Int = 32
     ) -> String? {
         guard let value else { return nil }
         let meaningLimit = max(maximumMeanings, 1)
         let characterLimit = max(maximumCharacters, 8)
+        if let source, CandidateTranslationPolicy.requiresWholePhrase(source),
+           !value.contains(" · ") {
+            let sentence = value.replacingOccurrences(of: "\n", with: " ")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return sentence.isEmpty ? nil : truncated(sentence, limit: characterLimit)
+        }
         let pieces = rankedPieces(from: value)
         guard !pieces.isEmpty else { return nil }
 

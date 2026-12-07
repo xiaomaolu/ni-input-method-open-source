@@ -8,6 +8,34 @@ struct PinyinSettingsView: View {
     @AppStorage(AIIMEPreferences.Key.pinyinFuzzyMode)
     private var fuzzyMode = PinyinFuzzyMode.balanced.rawValue
 
+    @AppStorage(AIIMEPreferences.Key.pinyinInputScheme)
+    private var inputScheme = PinyinInputScheme.full.rawValue
+
+    @AppStorage(AIIMEPreferences.Key.pinyinLastDoubleScheme)
+    private var lastDoubleScheme = PinyinInputScheme.flypy.rawValue
+    @AppStorage(AIIMEPreferences.Key.pinyinFullCompatible)
+    private var fullCompatible = false
+    @AppStorage(AIIMEPreferences.Key.pinyinAbbreviationEnabled)
+    private var abbreviationEnabled = true
+    @AppStorage(AIIMEPreferences.Key.pinyinTypoCorrectionEnabled)
+    private var typoCorrectionEnabled = true
+
+    private var doublePinyinEnabled: Binding<Bool> {
+        Binding(get: { selectedScheme != .full }, set: { enabled in
+            if enabled {
+                let saved = PinyinInputScheme(rawValue: lastDoubleScheme) ?? .flypy
+                inputScheme = (saved == .full ? PinyinInputScheme.flypy : saved).rawValue
+            } else {
+                if selectedScheme != .full { lastDoubleScheme = inputScheme }
+                inputScheme = PinyinInputScheme.full.rawValue
+            }
+        })
+    }
+
+    private var selectedScheme: PinyinInputScheme {
+        PinyinInputScheme(rawValue: inputScheme) ?? .full
+    }
+
     private var selectedMode: PinyinFuzzyMode {
         PinyinFuzzyMode(rawValue: fuzzyMode) ?? .balanced
     }
@@ -33,94 +61,59 @@ struct PinyinSettingsView: View {
                 .labelsHidden()
                 .pickerStyle(.segmented)
 
-                SettingsHelp("输入说明") { Text(selectedLanguage.summary) }
-                Text(selectedLanguage.inputExample)
-                    .font(.callout.monospaced())
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
+                if selectedLanguage != .simplifiedChinese {
+                    SettingsHelp("输入说明") { Text(selectedLanguage.summary) }
+                    Text(selectedLanguage.inputExample)
+                        .font(.callout.monospaced())
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
             }
 
             if selectedLanguage == .simplifiedChinese {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("模糊拼音")
-                        .font(.headline)
+                    Picker("输入方式", selection: doublePinyinEnabled) {
+                        Text("全拼").tag(false)
+                        Text("双拼").tag(true)
+                    }
+                    .pickerStyle(.segmented)
 
-                    ForEach(PinyinFuzzyMode.allCases) { mode in
-                        Button {
-                            fuzzyMode = mode.rawValue
-                        } label: {
-                            HStack(alignment: .top, spacing: 12) {
-                                Image(
-                                    systemName: selectedMode == mode
-                                        ? "checkmark.circle.fill"
-                                        : "circle"
-                                )
-                                .font(.title3)
-                                .foregroundStyle(
-                                    selectedMode == mode
-                                        ? Color.accentColor
-                                        : .secondary
-                                )
-
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(mode.title)
-                                        .font(.body.weight(.medium))
-                                        .foregroundStyle(.primary)
-                                    Text(mode.summary)
-                                        .font(.callout)
-                                        .foregroundStyle(.secondary)
-                                        .fixedSize(
-                                            horizontal: false,
-                                            vertical: true
-                                        )
-                                }
-
-                                Spacer(minLength: 0)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(12)
-                            .background(
-                                selectedMode == mode
-                                    ? Color.accentColor.opacity(0.10)
-                                    : Color(nsColor: .controlBackgroundColor),
-                                in: RoundedRectangle(
-                                    cornerRadius: 10,
-                                    style: .continuous
-                                )
-                            )
-                            .overlay {
-                                RoundedRectangle(
-                                    cornerRadius: 10,
-                                    style: .continuous
-                                )
-                                .stroke(
-                                    selectedMode == mode
-                                        ? Color.accentColor.opacity(0.55)
-                                        : Color(nsColor: .separatorColor),
-                                    lineWidth: 1
-                                )
+                    if selectedScheme != .full {
+                        Picker("双拼方案", selection: $inputScheme) {
+                            ForEach([PinyinInputScheme.flypy, .ziranma]) { scheme in
+                                Text(scheme.title).tag(scheme.rawValue)
                             }
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(mode.title)
-                        .accessibilityValue(
-                            selectedMode == mode ? "已选择" : "未选择"
-                        )
+                        Toggle("同时兼容全拼", isOn: $fullCompatible)
+                        if fullCompatible {
+                            Text("可在同一段输入中混用标准全拼与所选双拼。重码时结合词频排序。")
+                                .font(.callout).foregroundStyle(.secondary)
+                        }
                     }
+                    Text(selectedScheme.example)
+                        .font(.callout.monospaced())
+                        .foregroundStyle(.secondary)
                 }
 
-                SettingsHelp("输入示例") {
-                    VStack(alignment: .leading, spacing: 10) {
-                        exampleRow("首字母简拼", "xz → 现在 · nh → 你好")
-                        Divider()
-                        exampleRow("常用容错", "zongguo → 中国 · sanghai → 上海")
-                        Divider()
-                        exampleRow("按键错序", "dagn → 当 · tain → 天")
-                        Divider()
-                        exampleRow("宽松模糊", "lengli → 能力 · san → 桑")
+                if selectedScheme == .full {
+                    GroupBox("拼音匹配") {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Toggle("首字母简拼", isOn: $abbreviationEnabled)
+                            Toggle("按键纠错", isOn: $typoCorrectionEnabled)
+                            Text("全拼支持常见错序和韵母误拼。整词漏敲、多敲或误按相邻字母时，可从候选中选择纠正结果。")
+                                .font(.callout).foregroundStyle(.secondary)
+                            Divider()
+                            Picker("模糊音", selection: $fuzzyMode) {
+                                ForEach(PinyinFuzzyMode.allCases) { mode in
+                                    Text(mode.title).tag(mode.rawValue)
+                                }
+                            }
+                            Text(selectedMode.summary)
+                                .font(.callout).foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.top, 4)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.top, 4)
                 }
             } else {
                 GroupBox("输入说明") {
@@ -182,14 +175,29 @@ struct PinyinSettingsView: View {
         }
     }
 
-    private func exampleRow(_ title: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(title)
-                .font(.callout.weight(.medium))
-            Text(value)
-                .font(.callout.monospaced())
-                .foregroundStyle(.secondary)
-                .textSelection(.enabled)
+    @MainActor
+    static func renderDiagnosticPreview(to url: URL) throws {
+        let controller = NSHostingController(rootView: PinyinSettingsView()
+            .frame(width: 690, height: 900)
+            .background(Color(nsColor: .windowBackgroundColor)))
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 690, height: 900),
+            styleMask: .borderless, backing: .buffered, defer: false
+        )
+        window.contentViewController = controller
+        window.setContentSize(NSSize(width: 690, height: 900))
+        window.orderFrontRegardless()
+        controller.view.layoutSubtreeIfNeeded()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+        controller.view.layoutSubtreeIfNeeded()
+        guard let bitmap = controller.view.bitmapImageRepForCachingDisplay(in: controller.view.bounds) else {
+            throw CocoaError(.fileWriteUnknown)
         }
+        controller.view.cacheDisplay(in: controller.view.bounds, to: bitmap)
+        guard let data = bitmap.representation(using: .png, properties: [:]) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        try data.write(to: url, options: .atomic)
+        window.orderOut(nil)
     }
 }

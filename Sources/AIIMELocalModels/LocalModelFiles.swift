@@ -27,7 +27,7 @@ public struct LocalModelFiles: Sendable {
     }
 
     public func modelURL(_ model: LocalModelDescriptor) throws -> URL {
-        try directory(for: model).appendingPathComponent("model.gguf")
+        try directory(for: model).appendingPathComponent(model.artifacts == nil ? "model.gguf" : "model-files")
     }
 
     public func partialURL(_ model: LocalModelDescriptor) throws -> URL {
@@ -38,6 +38,15 @@ public struct LocalModelFiles: Sendable {
         let directory = try directory(for: model)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
+        if model.artifacts != nil {
+            let partial = try partialURL(model)
+            if FileManager.default.fileExists(atPath: partial.path) {
+                let values = try partial.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey])
+                guard values.isDirectory == true, values.isSymbolicLink != true else { throw LocalModelError.invalidPath }
+            }
+            try FileManager.default.createDirectory(at: partial, withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700])
+        }
         let capacity = try directory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
             .volumeAvailableCapacityForImportantUsage
         let needed = max(0, model.byteCount - partialSize(model)) + 64 * 1024 * 1024
@@ -46,6 +55,9 @@ public struct LocalModelFiles: Sendable {
 
     public func partialSize(_ model: LocalModelDescriptor) -> Int64 {
         guard let url = try? partialURL(model) else { return 0 }
+        if model.artifacts != nil {
+            return model.downloadParts.reduce(0) { $0 + Self.size(url.appendingPathComponent(URL(fileURLWithPath: $1.filename).lastPathComponent)) }
+        }
         return Self.size(url)
     }
 
@@ -56,7 +68,11 @@ public struct LocalModelFiles: Sendable {
               receipt.id == model.id, receipt.repository == model.repository,
               receipt.revision == model.revision, receipt.filename == model.filename,
               receipt.byteCount == model.byteCount, receipt.sha256 == model.sha256,
-              Self.size(directory.appendingPathComponent("model.gguf")) == model.byteCount
+              receipt.artifacts == model.artifacts,
+              let payload = try? modelURL(model),
+              model.artifacts == nil ? Self.size(payload) == model.byteCount : model.downloadParts.allSatisfy({
+                  Self.size(payload.appendingPathComponent(URL(fileURLWithPath: $0.filename).lastPathComponent)) == $0.byteCount
+              })
         else { return false }
         return true
     }
@@ -64,6 +80,19 @@ public struct LocalModelFiles: Sendable {
     /// Called on a worker task, never in the keyboard event or UI path.
     public func verify(_ url: URL, model: LocalModelDescriptor,
                        progress: @Sendable (Int64) -> Void = { _ in }) throws {
+        if model.artifacts != nil {
+            let values = try url.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey])
+            guard values.isDirectory == true, values.isSymbolicLink != true else { throw LocalModelError.invalidPath }
+            var verified: Int64 = 0
+            for part in model.downloadParts {
+                let offset = verified
+                try verify(url.appendingPathComponent(URL(fileURLWithPath: part.filename).lastPathComponent), model: part) {
+                    progress(offset + $0)
+                }
+                verified += part.byteCount
+            }
+            return
+        }
         let values = try url.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey])
         guard values.isRegularFile == true, values.isSymbolicLink != true else {
             throw LocalModelError.invalidPath
@@ -71,7 +100,9 @@ public struct LocalModelFiles: Sendable {
         guard Self.size(url) == model.byteCount else { throw LocalModelError.incomplete }
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
-        guard try handle.read(upToCount: 4) == Data("GGUF".utf8) else { throw LocalModelError.invalidFormat }
+        if !model.isOpus {
+            guard try handle.read(upToCount: 4) == Data("GGUF".utf8) else { throw LocalModelError.invalidFormat }
+        }
         try handle.seek(toOffset: 0)
         var hasher = SHA256()
         var processed: Int64 = 0

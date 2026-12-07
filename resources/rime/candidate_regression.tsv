@@ -168,3 +168,37 @@ taiguli	太古里	1
 laifushi	来福士	1
 hemaxiansheng	盒马鲜生	1
 sanweikui	散尾葵	1
+
+# Bounded transpositions and exact-input protection
+zhnog	中	1
+zhnogguo	中国	1
+sih	是	1
+zih	之	1
+cih	吃	1
+zhongdi	种地	1
+shi	是	1
+shi	屎	5
+
+# Engineering phrases, recombinations absent from the lexicon, and ambiguous prefixes
+shishandaima	屎山代码	1
+kongzhizhen	空指针	1
+neicunyichu	内存溢出	1
+xianchengsisuo	线程死锁	1
+duizhanyichu	堆栈溢出	1
+chonggoushishandaima	重构屎山代码	1
+neicunyichucuowu	内存溢出错误	1
+kongzhizhenyichang	空指针异常	2
+shishan	石山	1
+shishang	时尚	1
+
+# Whole-word recovery across a false syllable boundary; preserve legal -ue.
+cuebiezi	错别字	1
+cuobiezi	错别字	1
+zueye	作业	1
+guecheng	过程	1
+hueche	火车	1
+xuexi	学习	1
+yuefen	月份	1
+lueguo	掠过	1
+zu'e	足额	1
+kaishihuiyi	开始会议	1

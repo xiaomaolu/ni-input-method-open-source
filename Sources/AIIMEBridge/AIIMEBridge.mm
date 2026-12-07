@@ -54,7 +54,9 @@ static AIIMERimeResult *EmptyResult(void) {
 
 
 @implementation AIIMERimeSession {
-  std::unique_ptr<aiime::RimeEngine> _engine;
+  std::unique_ptr<aiime::RimeEngine> _engine, _probe;
+  std::string _shared, _user, _schema;
+  NSCache<NSString *, NSArray<NSString *> *> *_hintCache;
 }
 
 - (instancetype)initWithSharedDataPath:(NSString *)sharedDataPath
@@ -69,6 +71,9 @@ static AIIMERimeResult *EmptyResult(void) {
                       schemaIdentifier:(NSString *)schemaIdentifier {
   self = [super init];
   if (self) {
+    _shared = sharedDataPath.UTF8String;
+    _user = userDataPath.UTF8String;
+    _schema = schemaIdentifier.UTF8String;
     _engine = std::make_unique<aiime::RimeEngine>(
         sharedDataPath.UTF8String ?: "", userDataPath.UTF8String ?: "",
         schemaIdentifier.UTF8String ?: "aiime_pinyin");
@@ -88,13 +93,32 @@ static AIIMERimeResult *EmptyResult(void) {
   return _engine ? ToNSString(_engine->version()) : @"";
 }
 
+- (NSString *)wordSuggestion {
+  return _engine ? ToNSString(_engine->WordSuggestion()) : @"";
+}
+
+- (NSArray<NSString *> *)mixedSuggestions:(NSString *)preedit {
+  NSMutableArray *values = [NSMutableArray array];
+  if (_engine) for (const auto& text : _engine->MixedSuggestions(preedit.UTF8String ?: "")) [values addObject:ToNSString(text)];
+  return values;
+}
+
+- (BOOL)firstCandidatePage {
+  return _engine && _engine->FirstPage();
+}
+
 - (NSString *)rawInput {
   return _engine ? ToNSString(_engine->RawInput()) : @"";
 }
 
 - (BOOL)selectSchemaIdentifier:(NSString *)schemaIdentifier {
-  return _engine && _engine->SelectSchema(
-      schemaIdentifier.UTF8String ?: "");
+  if (!_engine || !_engine->SelectSchema(schemaIdentifier.UTF8String)) return NO;
+  if (_schema != schemaIdentifier.UTF8String) {
+    _schema = schemaIdentifier.UTF8String;
+    _probe.reset();
+    [_hintCache removeAllObjects];
+  }
+  return YES;
 }
 
 - (AIIMERimeResult *)processKey:(NSInteger)keyCode
@@ -136,6 +160,47 @@ static AIIMERimeResult *EmptyResult(void) {
   return _engine
       ? BridgeResult(_engine->SelectHighlightedCandidate())
       : EmptyResult();
+}
+
+- (NSDictionary<NSString *, NSArray<NSString *> *> *)phraseHintsForPreedit:(NSString *)preedit {
+  NSArray<NSString *> *parts = [preedit componentsSeparatedByCharactersInSet:
+      [NSCharacterSet characterSetWithCharactersInString:@" '"]];
+  if (parts.count < 4 || parts.count > 8 || _schema.find("double_pinyin") != std::string::npos) return @{};
+  for (NSString *part in parts) {
+    if (!part.length || part.length > 6 || [part rangeOfCharacterFromSet:
+        [[NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyz"] invertedSet]].location != NSNotFound) return @{};
+  }
+  if (!_probe) {
+    _probe = std::make_unique<aiime::RimeEngine>(_shared, _user, _schema);
+    _probe->SetCandidatePageSize(9);
+    _hintCache = [NSCache new];
+    _hintCache.countLimit = 128;
+  }
+  NSMutableDictionary *hints = [NSMutableDictionary dictionary];
+  // One balanced split, with the extra syllable on the left. Bound both the
+  // number of independent lookups and the local model's prompt size.
+  NSUInteger split = (parts.count + 1) / 2;
+  for (NSValue *value in @[[NSValue valueWithRange:NSMakeRange(0, split)],
+                           [NSValue valueWithRange:NSMakeRange(split, parts.count - split)]]) {
+    NSArray *chunk = [parts subarrayWithRange:value.rangeValue];
+    NSString *key = [chunk componentsJoinedByString:@" "];
+    NSArray *cached = [_hintCache objectForKey:key];
+    if (!cached) {
+      _probe->Clear();
+      aiime::RimeResult result;
+      for (char c : std::string([[chunk componentsJoinedByString:@"'"] UTF8String])) result = _probe->ProcessKey(c, 0);
+      NSMutableArray *readings = [NSMutableArray array];
+      for (const auto &text : result.candidates) {
+        NSString *word = ToNSString(text);
+        if (word.length == chunk.count && ![readings containsObject:word]) [readings addObject:word];
+        if (readings.count == 5) break;
+      }
+      cached = [readings copy];
+      [_hintCache setObject:cached forKey:key];
+    }
+    if (cached.count) hints[key] = cached;
+  }
+  return hints;
 }
 
 - (void)clear {

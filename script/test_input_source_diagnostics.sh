@@ -4,6 +4,7 @@ PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 COLLECTOR="$PROJECT_ROOT/Sources/NiInputSourceDiagnostics/main.swift"
 TRACE="$PROJECT_ROOT/Sources/AIIMEDiagnostics/InputSourceTrace.swift"
 CONTEXT="$PROJECT_ROOT/Sources/AIIMEDiagnostics/InputSourceSessionContext.swift"
+HEALTH_READER="$PROJECT_ROOT/Sources/AIIMEDiagnostics/InputSourceHealthReader.swift"
 bash -n "$PROJECT_ROOT/script/capture_input_source_diagnostics.sh"
 bash -n "$PROJECT_ROOT/resources/ObserveInstallation.command"
 for value in 61 -1 invalid 001 ''; do
@@ -14,7 +15,7 @@ for value in 61 -1 invalid 001 ''; do
         [[ "$result" == 2 ]]
     fi
 done
-if rg -q 'TIS(Register|Enable|Disable|Select)|/usr/bin/open|killall|pkill|kickstart|/usr/bin/defaults|SecItem|NSPasteboard|SessionCreate|CFPreferencesSet' "$COLLECTOR" "$CONTEXT"; then
+if rg -q 'TIS(Register|Enable|Disable|Select)|/usr/bin/open|killall|pkill|kickstart|/usr/bin/defaults|SecItem|NSPasteboard|SessionCreate|CFPreferencesSet' "$COLLECTOR" "$CONTEXT" "$HEALTH_READER"; then
     echo 'FAIL: collector contains state-changing or private-data APIs' >&2; exit 1
 fi
 if rg -q 'TIS|Process\(|FileHandle|Data\(contentsOf' <(sed '/^[[:space:]]*\/\//d' "$TRACE"); then
