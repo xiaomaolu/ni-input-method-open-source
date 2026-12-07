@@ -11,6 +11,8 @@ Ni 是以本地中文输入为基础的 macOS 输入法，提供可选的 AI 候
 - **来源与许可：** [第三方说明](THIRD_PARTY_NOTICES.md) · [技术来源与致谢](docs/guide/sources-and-credits.md)
 - **维护者：** [开源准备清单](docs/OPEN_SOURCE_READINESS.md)
 
+当前分支为 **0.3.31 b82 源码预览**。[预览改动与测试结果](docs/B82_PREVIEW.md) · [稳定版 b81 源码](https://github.com/xiaomaolu/ni-input-method-open-source/tree/v0.3.30)。
+
 [0.3.30（b81）发布核对与已知问题](docs/RELEASE_0.3.30.md)
 
 Ni 自有代码采用 [MIT License](LICENSE)，版权署名为公开维护者账号 xiaomaolu。第三方组件和词库继续遵循各自许可，详见[第三方说明](THIRD_PARTY_NOTICES.md)。

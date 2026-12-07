@@ -848,6 +848,9 @@ final class InputSession: NSObject, @unchecked Sendable {
         guard currentDisplayCandidates.map(\.item.text) == original,
               currentDisplayCandidates.filter({ $0.item.text == source }).count == 1,
               currentDisplayCandidates[0].source == .rime(index: 0) else { return false }
+        automaticAICandidate = "名"
+        rebuildDisplayCandidates()
+        guard currentDisplayCandidates.map(\.item.text) == original else { return false }
         automaticAICandidate = "不同的候选"
         rebuildDisplayCandidates()
         let slot = min(AIIMEPreferences.aiCandidatePosition - 1, currentDisplayCandidates.count - 1)
@@ -1943,11 +1946,8 @@ final class InputSession: NSObject, @unchecked Sendable {
         }
         let distinctAI = automaticAICandidate.flatMap { text -> String? in
             let key = Self.sentenceDuplicateKey(text)
-            if values.first.map({ Self.sentenceDuplicateKey($0.item.text) == key }) == true { return nil }
-            // Keep an existing mixed-sentence reading at its local rank. Some
-            // AI responses insert spaces between Han characters.
-            if LocalCandidateMemoryStore.mixedSyllables(currentPreedit) != nil,
-               values.contains(where: { Self.sentenceDuplicateKey($0.item.text) == key }) { return nil }
+            // A duplicate already has a selectable native source; keep its local rank.
+            if values.contains(where: { Self.sentenceDuplicateKey($0.item.text) == key }) { return nil }
             return text
         }
         currentSmartCandidateAction = resolvedSmartCandidateAction()
@@ -1973,43 +1973,36 @@ final class InputSession: NSObject, @unchecked Sendable {
             values.insert(raw, at: ordinaryLimit - 1)
         }
         if let automaticAICandidate = distinctAI {
-            let key = Self.translationKey(automaticAICandidate)
             let insertionIndex = min(
                 AIIMEPreferences.aiCandidatePosition - 1,
                 values.count
             )
-            let reusableIndex = values.indices.first { index in
-                if case .smart = values[index].source { return false }
-                return (index != 0 || insertionIndex == 0) && Self.translationKey(values[index].item.text) == key
-            }
-            let candidate: LocalDisplayCandidate
-            if let reusableIndex {
-                let existing = values.remove(at: reusableIndex)
-                candidate = LocalDisplayCandidate(
-                    item: CandidateDisplayItem(
-                        text: existing.item.text,
-                        comment: instantCandidateTranslation(
-                            for: existing.item.text
-                        ) ?? existing.item.comment,
-                        badge: .ni
-                    ),
-                    source: existing.source
-                )
-            } else {
-                candidate = LocalDisplayCandidate(
-                    item: CandidateDisplayItem(
-                        text: automaticAICandidate,
-                        comment: instantCandidateTranslation(
-                            for: automaticAICandidate
-                        ),
-                        badge: .ni
-                    ),
-                    source: .ai(text: automaticAICandidate)
-                )
-            }
+            let candidate = LocalDisplayCandidate(
+                item: CandidateDisplayItem(
+                    text: automaticAICandidate,
+                    comment: instantCandidateTranslation(for: automaticAICandidate),
+                    badge: .ni
+                ),
+                source: .ai(text: automaticAICandidate)
+            )
             values.insert(candidate, at: min(insertionIndex, values.count))
         }
 
+        // Supplemental items can fill even a three-slot page. If a learned or
+        // inferred winner displaced the original complete reading, keep it selectable.
+        if englishMatch == nil, !englishDirectMode, rimeSession.firstCandidatePage,
+           let native = currentLocalCandidates.first, values.first?.item.text != native {
+            let n = currentPreedit.split(whereSeparator: { $0 == " " || $0 == "'" }).count
+            if n >= 2, native.count == n, native.unicodeScalars.allSatisfy({ (0x3400...0x9fff).contains($0.value) }),
+               let index = values.firstIndex(where: { $0.item.text == native }), index >= limit,
+               let slot = values.indices.prefix(limit).dropFirst().last(where: {
+                   if case .ai = values[$0].source { return false }
+                   return true
+               }) {
+                let item = values.remove(at: index)
+                values.insert(item, at: slot)
+            }
+        }
         currentDisplayCandidates = Array(values.prefix(limit))
         if
             let selectedSource,

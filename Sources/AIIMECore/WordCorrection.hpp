@@ -46,6 +46,9 @@ class WordCorrection {
       v.insert(i, 1, 'a');
       for (char c='a'; c <= 'z'; ++c) { v[i]=c; consider(v); }
       if (i == raw.size()) break;
+      if (i + 1 < raw.size() && raw[i] != raw[i+1]) {
+        v = raw; std::swap(v[i], v[i+1]); consider(v);
+      }
       v = raw; v.erase(i,1); consider(v);
       v = raw;
       for (char c : neighbors(raw[i])) { v[i]=c; consider(v); }
